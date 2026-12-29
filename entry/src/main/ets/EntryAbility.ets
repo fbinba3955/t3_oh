@@ -55,6 +55,6 @@ export default class EntryAbility extends UIAbility {
 
   /** 回到前台时重新检查网络和待处理请求。 */
   onForeground(): void {
-    EntryRoute.resume?.()
+    if (EntryRoute.checkPrivacy?.()) EntryRoute.resume?.()
   }
 }

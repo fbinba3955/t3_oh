@@ -1,4 +1,108 @@
 import { AgentMark } from '../model/Types'
+import { uiMaterial } from '@kit.ArkUI'
+import deviceInfo from '@ohos.deviceInfo'
+
+// 一次性检查能力。低版本不能在模块初始化或默认参数中读取 API 26 的枚举。
+let checkedTitle = false
+let titleMaterial: uiMaterial.Material | undefined
+// 首页保留 Flymby 的常规光感，独立标题容器内关闭容易被裁成方块的外阴影。
+let listTitleMaterial: uiMaterial.Material | undefined
+
+/** 只在系统支持光感时创建两种标题按钮材质，普通内容不应用材质。 */
+function homeTitleMaterial(list: boolean = false): uiMaterial.Material | undefined {
+  if (checkedTitle) return list ? listTitleMaterial : titleMaterial
+  checkedTitle = true
+  if (deviceInfo.sdkApiVersion < 26) return undefined
+  try {
+    const supported = uiMaterial.isImmersiveMaterialSupported()
+    const state = uiMaterial.getMaterialInfo().state
+    if (supported && state !== uiMaterial.MaterialState.DISABLE) {
+      titleMaterial = new uiMaterial.ImmersiveMaterial({
+        style: uiMaterial.ImmersiveStyle.ULTRA_THIN, colorInvert: false, applyShadow: false,
+        interactive: true, lightEffect: { color: '#FFFFFF' }
+      })
+      listTitleMaterial = new uiMaterial.ImmersiveMaterial({
+        style: uiMaterial.ImmersiveStyle.REGULAR, applyShadow: false, interactive: true, lightEffect: {}
+      })
+    }
+    console.info('codex-t3材质 支持沉浸光感=' + supported + ' 开关状态=' + state +
+      ' 材质档位=' + uiMaterial.getGlobalMaterialLevel() + ' 标题已启用=' + !!titleMaterial)
+  } catch {
+    console.warn('codex-t3材质 标题材质不可用，使用普通底板')
+  }
+  return list ? listTitleMaterial : titleMaterial
+}
+
+/** 悬浮导航与标题遵循同一系统开关，禁用光感时不创建 HDS 交互材质。 */
+export function supportsImmersiveControls(): boolean {
+  return homeTitleMaterial() !== undefined
+}
+
+/** 自绘 Stack 不属于系统标题区。每栏仅让标题行进入 Navigation，滚动内容与原有返回逻辑独立。 */
+@ComponentV2
+export struct LuminousTitle {
+  @Param barHeight: number = 56
+  @BuilderParam content: () => void
+
+  /** 父级已避让状态栏，标题背景透明，材质只加在各个独立控件上。 */
+  build() {
+    if (homeTitleMaterial()) {
+      Navigation() {}
+        .mode(NavigationMode.Stack).hideBackButton(true).hideToolBar(true)
+        .titleMode(NavigationTitleMode.Mini)
+        .title({ builder: this.content, height: this.barHeight }, {
+          backgroundColor: Color.Transparent, backgroundBlurStyle: BlurStyle.NONE
+        })
+        .width('100%').height(this.barHeight).backgroundColor(Color.Transparent)
+    } else {
+      Row() { this.content() }.width('100%').height(this.barHeight)
+    }
+  }
+}
+
+/** 标题、悬浮栏和普通卡片各选择一种底板，不给内部按钮再次做背景模糊。 */
+@ComponentV2
+export struct GlassPanel {
+  @BuilderParam content: () => void
+  @Param radius: number = 22
+  @Param floating: boolean = false
+  @Param title: boolean = false
+  @Param listTitle: boolean = false
+
+  /** 仅悬浮导航需要模糊下方的列表，输入区与内容分开排版。 */
+  build() {
+    if (this.title && homeTitleMaterial(this.listTitle) !== undefined) {
+      Stack() { this.content() }
+        .borderRadius(this.radius).systemMaterial(homeTitleMaterial(this.listTitle))
+    } else if (this.floating) {
+      Stack() { this.content() }
+        .width('100%').height(58).borderRadius(29)
+        .backdropBlur(28).backgroundColor($r('app.color.dock'))
+        .border({ width: 0.7, color: { top: $r('app.color.specular'), bottom: $r('app.color.dockLine'),
+          left: $r('app.color.dockLine'), right: $r('app.color.dockLine') }, radius: 29 }).clip(true)
+        .shadow({ radius: 18, color: $r('app.color.glassShadow'), offsetY: 5 })
+    } else {
+      Stack() { this.content() }
+        .borderRadius(this.radius)
+        .backgroundColor(this.title ? $r('app.color.titleGlass') : $r('app.color.glassPanel'))
+        .border({ width: 1, color: { top: $r('app.color.specular'), bottom: $r('app.color.glassRim'),
+          left: $r('app.color.glassRim'), right: $r('app.color.glassRim') }, radius: this.radius })
+    }
+  }
+}
+
+/** 状态栏和标题下的正文逐渐淡出，末端使用与页面同色的透明值，避免深色灰带。 */
+@ComponentV2
+export struct HeaderFade {
+  @Param heightValue: number = 0
+
+  build() {
+    Row().width('100%').height(this.heightValue).hitTestBehavior(HitTestMode.None)
+      .linearGradient({ direction: GradientDirection.Bottom, colors: [
+        [$r('app.color.glassStrong'), 0], [$r('app.color.glassMask'), 0.77], [$r('app.color.glassFade'), 1]
+      ] })
+  }
+}
 
 // 与上游 v0.1.18 一致，按主机声明的驱动匹配图标，深色资源由系统自动选择。
 const AGENT_ICONS = new Map<string, Resource>([
@@ -41,18 +145,44 @@ export struct IconBtn {
   @Param @Require icon: Resource
   @Param label: string = ''
   @Param accent: boolean = false
+  @Param selected: boolean = false
+  // 仅 Navigation 中的独立标题按钮设置，普通内容按钮始终走基础样式。
+  @Param luminous: boolean = false
+  @Param listTitle: boolean = false
   @Param diameter: number = 38
   @Event action: () => void = () => {}
 
-  build() {
-    Button({ type: ButtonType.Circle }) {
+  /** 选中描边位于材质以内，系统改变按钮外缘时仍保留铃铛和面板开关的选中反馈。 */
+  @Builder
+  private glyph() {
+    Stack() {
       SymbolGlyph(this.icon).fontSize(this.diameter * 0.51)
-        .fontColor([this.accent ? Color.White : $r('app.color.text')])
-    }.width(this.diameter).height(this.diameter)
-    .backgroundColor(this.accent ? $r('app.color.brand') : $r('app.color.tile'))
-    .shadow({ radius: this.accent ? 9 : 0, color: $r('app.color.shadow'), offsetY: 3 })
-    .border({ width: 0.6, color: $r('app.color.line') })
-    .accessibilityText(this.label).onClick(() => this.action())
+        .fontColor([this.accent && !this.luminous ? Color.White :
+          this.selected || this.accent ? $r('app.color.blue') : $r('app.color.text')])
+    }.width('100%').height('100%')
+      .border({ width: 1, radius: this.diameter / 2, color: this.selected ? $r('app.color.blue') : Color.Transparent })
+  }
+
+  /** 系统材质和手工底板互斥。旧系统继续提供按压反馈。 */
+  build() {
+    if (this.luminous && homeTitleMaterial(this.listTitle)) {
+      Button({ type: ButtonType.Circle }) { this.glyph() }
+        .width(this.diameter).height(this.diameter).padding(0).borderRadius(this.diameter / 2)
+        .buttonStyle(ButtonStyleMode.NORMAL).backgroundColor(Color.Transparent)
+        .systemMaterial(homeTitleMaterial(this.listTitle))
+        .accessibilityText(this.label).accessibilitySelected(this.selected).onClick(() => this.action())
+    } else {
+      Button({ type: ButtonType.Normal }) { this.glyph() }
+        .width(this.diameter).height(this.diameter).padding(0).buttonStyle(ButtonStyleMode.NORMAL)
+        .backgroundColor(this.accent && !this.luminous ? $r('app.color.brand') :
+          this.selected ? $r('app.color.tint') : $r('app.color.glassButton'))
+        .border({ width: this.selected ? 0 : 1, radius: this.diameter / 2,
+          color: { top: this.luminous ? $r('app.color.specular') : $r('app.color.glassRim'),
+            left: $r('app.color.glassRim'), right: $r('app.color.glassRim'), bottom: $r('app.color.glassRim') } })
+        .borderRadius(this.diameter / 2).clip(true)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+        .accessibilityText(this.label).accessibilitySelected(this.selected).onClick(() => this.action())
+    }
   }
 }
 
@@ -66,14 +196,16 @@ export struct Chip {
   @Param heightValue: number = 34
   @Event action: () => void = () => {}
 
+  /** 同一高度和圆角的轻量胶囊，主操作和危险操作保留语义色。 */
   build() {
-    Button(this.label, { type: ButtonType.Capsule }).height(this.heightValue)
-      .fontSize(13).fontWeight(FontWeight.Medium)
-      .padding({ left: 13, right: 13 })
+    Button(this.label, { type: ButtonType.Normal }).height(this.heightValue)
+      .fontSize(13).fontWeight(FontWeight.Medium).padding({ left: 13, right: 13 }).buttonStyle(ButtonStyleMode.NORMAL)
       .fontColor(this.active ? Color.White : this.danger ? $r('app.color.red') : $r('app.color.text'))
-      .backgroundColor(this.active ? $r('app.color.brand') : $r('app.color.surface'))
-      .enabled(!this.disabled).opacity(this.disabled ? 0.48 : 1)
-      .onClick(() => this.action())
+      .backgroundColor(this.active ? $r('app.color.brand') : $r('app.color.glassButton'))
+      .border({ width: 0.8, color: $r('app.color.glassRim'), radius: this.heightValue / 2 })
+      .borderRadius(this.heightValue / 2).clip(true)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+      .enabled(!this.disabled).opacity(this.disabled ? 0.48 : 1).onClick(() => this.action())
   }
 }
 

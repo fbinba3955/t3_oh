@@ -106,6 +106,7 @@ export class SessionModels {
       id: row.id, project: row.projectId, title: row.title || '新会话', time: messageTime(row),
       status: statusOf(row), runStatus: row.status, activeRunId: row.activeRunId ?? undefined, branch: row.branch ?? undefined,
       agentCount: row.runningSubagentCount, planReady: row.hasActionableProposedPlan, archived: !!row.archivedAt,
+      settled: row.settledOverride === 'settled',
       requestKind: row.pendingRuntimeRequest?.kind, requestId: row.pendingRuntimeRequest?.id,
       goal: row.goal || undefined, goalDriver: this.providers.get(provider)?.driver,
       agent: this.marks.get(row.runtime?.providerInstanceId ?? provider),

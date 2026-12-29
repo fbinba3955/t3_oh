@@ -83,6 +83,8 @@ export interface Thread {
   time: number
   status: string // running / waiting / idle / failed
   archived: boolean
+  // 主机的「搞定」标记独立于归档和单轮执行结果。
+  settled?: boolean
   requestKind?: string
   requestId?: string
   pendingBackgroundTasks?: BackgroundTask[]
@@ -127,6 +129,8 @@ export interface Message {
   command?: boolean
   // 工具卡按协议类型和状态呈现，不能从可能已本地化的标题判断。
   toolKind?: string
+  // 仅用于内存预览。被省略的消息仍会分隔前后两组工具。
+  toolGroupBreak?: boolean
   status?: string
   exitCode?: number
   savedOutputPath?: string | null

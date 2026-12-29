@@ -389,9 +389,15 @@ export struct RequestCard {
     }
   }
 
+  /** 审批和敏感输入沿用警示色。只让请求卡本身透出背景，内部输入及操作不再模糊。 */
+  @Computed
+  get requestRim(): Resource {
+    return this.item.role === 'approval' || this.isSecret() ? $r('app.color.orangeLine') : $r('app.color.blueLine')
+  }
+
   /** 只有发起提交的卡片显示等待提示，其余请求只临时禁用操作。 */
   build() {
-    Column({ space: 9 }) {
+    Column({ space: 8 }) {
       if (this.item.role === 'approval') {
         this.approval()
       } else {
@@ -403,9 +409,9 @@ export struct RequestCard {
           Text('已提交，等待主机确认').fontSize(14).fontColor($r('app.color.muted'))
         }.height(38)
       }
-    }.width('100%').alignItems(HorizontalAlign.Start).padding(12).backgroundColor($r('app.color.glassStrong'))
-      .border({ width: 1, color: this.item.role === 'approval' || this.isSecret() ?
-        $r('app.color.orangeLine') : $r('app.color.blueLine') })
-      .borderRadius(18).shadow({ radius: 10, color: $r('app.color.shadow'), offsetY: 3 })
+    }.width('100%').alignItems(HorizontalAlign.Start).padding(12).backgroundColor($r('app.color.glassPanel'))
+      .border({ width: 1, color: { top: $r('app.color.specular'), left: this.requestRim,
+        right: this.requestRim, bottom: this.requestRim } })
+      .borderRadius(18).shadow({ radius: 9, color: $r('app.color.shadow'), offsetY: 3 })
   }
 }

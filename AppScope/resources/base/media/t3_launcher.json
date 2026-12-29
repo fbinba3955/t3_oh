@@ -1,0 +1,6 @@
+{
+  "layered-image": {
+    "background": "$media:t3_background",
+    "foreground": "$media:t3_foreground"
+  }
+}

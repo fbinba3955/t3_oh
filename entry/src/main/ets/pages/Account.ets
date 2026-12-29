@@ -1,5 +1,6 @@
 import { Client } from '../model/Client'
 import { Host } from '../protocol/Transport'
+import { routeLabel } from '../protocol/Routes'
 
 /** 账号只针对 T3 Connect，允许不登录直接与电脑配对。 */
 @ComponentV2
@@ -276,18 +277,17 @@ export struct HostRow {
 
   /** 同一台电脑可能同时支持云连接与直连，不能只比较主机编号。 */
   private current(): boolean {
-    return this.vm.current?.id === this.host.id && !!this.vm.current?.cloud === !!this.host.cloud
+    return this.vm.isCurrentRoute(this.host)
   }
 
   /** 已连接的当前主机返回会话，其他主机沿用原本的切换动作。 */
   private select(): void {
-    if (this.current() && this.vm.status === 'online') this.vm.overlay = ''
-    else this.vm.switchHost(this.host)
+    this.vm.selectHost(this.host)
   }
 
   /** 只有云主机提供健康检查，直连设备仅展示已保存地址。 */
   private subtitle(): string {
-    if (!this.host.cloud) return this.host.url
+    if (!this.host.cloud) return routeLabel(this.host) + ' · ' + this.host.url
     if (this.current()) {
       if (this.vm.status === 'connecting') return 'T3 Connect · 连接中'
       if (this.vm.status === 'expired') return 'T3 Connect · 授权已失效'
@@ -326,7 +326,7 @@ export struct HostRow {
         Button({ type: ButtonType.Circle }) {
           SymbolGlyph($r('sys.symbol.trash')).fontSize(16).fontColor([$r('app.color.muted')])
         }.width(36).height(36).backgroundColor($r('app.color.tile'))
-          .accessibilityText('忘记主机').onClick(() => this.onForget())
+          .accessibilityText('忘记此线路').onClick(() => this.onForget())
       }
     }.width('100%')
   }

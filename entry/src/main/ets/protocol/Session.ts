@@ -53,7 +53,22 @@ export class Session {
 
   /** 业务层注入独立连接，切换主机时连同模型和订阅一起释放。 */
   constructor(private readonly transport: Transport, private readonly onShell: (value: Shell) => void,
-    private readonly onDetail: (value: Detail) => void, private readonly onError: (reason: string) => void) {}
+    private readonly onDetail: (value: Detail) => void, private readonly onError: (reason: string) => void,
+    private readonly onRoutes: (endpoints: object[]) => void) {}
+
+  /** 切网时原连接可能已无响应，最多等待两秒再用之前学到的地址。 */
+  async discoverRoutes(): Promise<object[] | undefined> {
+    let timer: number | undefined
+    try {
+      const timeout = new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), 2000) })
+      const config = await Promise.race([this.transport.rpc('server.getConfig', {}), timeout])
+      return Array.isArray(config?.directEndpoints) ? config.directEndpoints : undefined
+    } catch {
+      return undefined
+    } finally {
+      clearTimeout(timer)
+    }
+  }
 
   /** 合并同一批订阅事件，避免长回复反复重建列表。 */
   private refreshShell(): void {
@@ -103,6 +118,7 @@ export class Session {
     const config = this.transport.rpc('server.getConfig', {}).then(value => {
       if (epoch !== this.epoch) return
       this.scratchRoot = value.scratchWorkspaceRoot ?? ''
+      if (Array.isArray(value.directEndpoints)) this.onRoutes(value.directEndpoints)
       this.models.update(value)
       if (this.shellReady) this.refreshShell()
     }).catch((error: unknown) => {
@@ -123,6 +139,19 @@ export class Session {
     }
     await config
     if (epoch === this.epoch && this.shellTimer !== undefined) this.publishShell()
+  }
+
+  /** 后台定期核对主机游标。订阅落后才从当前游标补订，避免覆盖更新的事件或重复刷新列表。 */
+  async checkBackgroundShell(active: () => boolean): Promise<boolean> {
+    if (!this.shellReady) return false
+    const epoch = this.epoch
+    const snapshot = await this.transport.get('/api/orchestration/shell')
+    if (epoch !== this.epoch || !active() || typeof snapshot?.snapshotSequence !== 'number') return false
+    if (snapshot.eventLogId !== this.shellLog || snapshot.snapshotSequence > this.shellSequence) {
+      this.cancelShell?.()
+      this.watchShell(epoch)
+    }
+    return true
   }
 
   /** 仅停止此主机的订阅及通知，不向主机发中断任务指令。 */
@@ -403,9 +432,11 @@ export class Session {
       if (!value.trim()) throw new Error('请输入会话标题')
       return this.dispatch('thread.metadata.update', { threadId, title: value.trim() })
     }
+    // 用户手动撤销时主机要求携带原因，之后由列表订阅同步各端的最新标记。
+    if (action === 'unsettle') return this.dispatch('thread.unsettle', { threadId, reason: 'user' })
     const actions: Record<string, string> = {
       archive: 'thread.archive', restore: 'thread.unarchive', delete: 'thread.delete',
-      pin: 'thread.pin', unpin: 'thread.unpin'
+      pin: 'thread.pin', unpin: 'thread.unpin', settle: 'thread.settle'
     }
     if (!Object.prototype.hasOwnProperty.call(actions, action)) throw new Error('此操作不受支持')
     const epoch = this.epoch

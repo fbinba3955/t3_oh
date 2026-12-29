@@ -1,5 +1,22 @@
 {
   "color": [
+    { "name": "canvas", "value": "#07080D" },
+    { "name": "canvasGlow", "value": "#392470FF" },
+    { "name": "canvasFade", "value": "#0007080D" },
+    { "name": "rail", "value": "#D60E1018" },
+    { "name": "specular", "value": "#3DFFFFFF" },
+    { "name": "bubbleStart", "value": "#2568F6" },
+    { "name": "bubbleEnd", "value": "#1549C7" },
+    { "name": "bubbleRim", "value": "#5C93C5FD" },
+    { "name": "matte", "value": "#0BFFFFFF" },
+    { "name": "titleGlass", "value": "#B8161924" },
+    { "name": "titleRim", "value": "#2EFFFFFF" },
+    { "name": "glassFade", "value": "#000B0B0F" },
+    { "name": "glassButton", "value": "#1AFFFFFF" },
+    { "name": "glassPanel", "value": "#E01E2230" },
+    { "name": "glassRim", "value": "#1CFFFFFF" },
+    { "name": "glassMask", "value": "#66000000" },
+    { "name": "glassShadow", "value": "#6B000000" },
     {
       "name": "bg",
       "value": "#0B0B0F"
@@ -14,39 +31,39 @@
     },
     {
       "name": "text",
-      "value": "#E5EAF0"
+      "value": "#F0F4FA"
     },
     {
       "name": "muted",
-      "value": "#B6C0CD"
+      "value": "#B3BECE"
     },
     {
       "name": "hint",
-      "value": "#929DB2"
+      "value": "#909CB2"
     },
     {
       "name": "line",
-      "value": "#20FFFFFF"
+      "value": "#13FFFFFF"
     },
     {
       "name": "blue",
-      "value": "#5494FF"
+      "value": "#66A3FF"
     },
     {
       "name": "tint",
-      "value": "#295494FF"
+      "value": "#2666A3FF"
     },
     {
       "name": "green",
-      "value": "#4ADE80"
+      "value": "#34D399"
     },
     {
       "name": "red",
-      "value": "#F87171"
+      "value": "#FB7185"
     },
     {
       "name": "orange",
-      "value": "#F79009"
+      "value": "#FBBF24"
     },
     {
       "name": "code",
@@ -54,7 +71,7 @@
     },
     {
       "name": "glass",
-      "value": "#C718181C"
+      "value": "#D11E2230"
     },
     {
       "name": "brand",
@@ -62,11 +79,11 @@
     },
     {
       "name": "success",
-      "value": "#2610B981"
+      "value": "#2434D399"
     },
     {
       "name": "warning",
-      "value": "#29F59E0B"
+      "value": "#24FBBF24"
     },
     {
       "name": "glassStrong",
@@ -82,11 +99,11 @@
     },
     {
       "name": "info",
-      "value": "#22D3EE"
+      "value": "#38BDF8"
     },
     {
       "name": "infoBg",
-      "value": "#2906B6D4"
+      "value": "#2638BDF8"
     },
     {
       "name": "violet",
@@ -94,11 +111,11 @@
     },
     {
       "name": "violetBg",
-      "value": "#2E8B5CF6"
+      "value": "#29A78BFA"
     },
     {
       "name": "dangerBg",
-      "value": "#29EF4444"
+      "value": "#24FB7185"
     },
     {
       "name": "pillLine",
@@ -106,7 +123,7 @@
     },
     {
       "name": "blueLine",
-      "value": "#5C5494FF"
+      "value": "#5C66A3FF"
     },
     {
       "name": "greenLine",
@@ -150,7 +167,7 @@
     },
     {
       "name": "elev",
-      "value": "#131419"
+      "value": "#0D0F16"
     },
     {
       "name": "chip",
@@ -158,11 +175,11 @@
     },
     {
       "name": "dock",
-      "value": "#D61C1D23"
+      "value": "#D11E2230"
     },
     {
       "name": "dockLine",
-      "value": "#2EFFFFFF"
+      "value": "#1CFFFFFF"
     }
   ]
 }

@@ -3,11 +3,14 @@ import { util } from '@kit.ArkTS'
 import { CloudAccount } from '../protocol/CloudAccount'
 import { CloudRelay } from '../protocol/CloudRelay'
 import { Host, Transport } from '../protocol/Transport'
+import { probeRoutes, reportedRoutes, RouteAttempt, routeKey, routeLabel, RouteNetwork, routesFor } from '../protocol/Routes'
 import { Session } from '../protocol/Session'
 import { Shell, Detail, Selection, Thread, ModelChoice, SendIds } from './Types'
 import { Store } from './Store'
+import { cacheKey, ConversationCache } from './ConversationCache'
 import { EntryRoute } from './EntryRoute'
 import { Notify } from './Notify'
+import { BackgroundSync } from './BackgroundSync'
 
 /** 只记消息标识、行内偏移和末条进度，不在阅读记录中保留消息正文。 */
 export interface ReadingPosition {
@@ -26,6 +29,22 @@ export function defaults(): Selection {
 /** 避免弹窗尚未确认时修改正在使用的设置。 */
 export function copyChoice(value: Selection): Selection {
   return { provider: value.provider, model: value.model, mode: value.mode, effort: value.effort, plan: value.plan }
+}
+
+/** 推理档位依赖实例和模型，三者必须一起恢复。 */
+function sameModel(a: Selection, b: Selection): boolean {
+  return a.provider === b.provider && a.model === b.model && a.effort === b.effort
+}
+
+/** 协议、缓存与弹窗创建对象的字段顺序不同，不能用 JSON 字符串比较。 */
+function sameChoice(a: Selection, b: Selection): boolean {
+  return sameModel(a, b) && a.mode === b.mode && a.plan === b.plan
+}
+
+/** 同时记录确认时的电脑配置，只保留用户实际修改且电脑尚未更新的选项。 */
+interface ChoiceEdit {
+  base: Selection
+  choice: Selection
 }
 
 /** 协议值只在发送时使用，界面统一显示权限含义。 */
@@ -48,10 +67,21 @@ export class Client {
   @Trace ready: boolean = false
   @Trace hosts: Host[] = []
   @Trace cloudHosts: Host[] = []
+  // 只随当前登录和环境保留，退出账号时清空。与手动配对的长期授权分开。
+  @Trace private discovered: Host[] = []
   @Trace accountName: string = ''
   @Trace syncing: boolean = false
   @Trace cloudError: string = ''
   @Trace current: Host | null = null
+  // 延迟只描述最近一次探测，未连接的线路不持久化在线状态。
+  @Trace routeDelays: Map<string, number> = new Map()
+  @Trace refreshingRoutes: boolean = false
+  @Trace routeTip: string = ''
+  private network: RouteNetwork = new RouteNetwork()
+  private attempt: RouteAttempt = new RouteAttempt()
+  private routeRevision: number = 0
+  private routeTimer: number = -1
+  private checkOnResume: boolean = false
   @Trace status: string = 'offline'
   @Trace reason: string = ''
   @Trace error: string = ''
@@ -61,6 +91,12 @@ export class Client {
   @Trace detail: Detail = { id: '', messages: [], queue: [], older: false }
   @Trace loading: boolean = false
   @Trace opening: boolean = false
+  // 读本机文件时先保持页面框架；收到主机快照后，迟到的缓存不得再覆盖。
+  @Trace readingListCache: boolean = false
+  @Trace readingDetailCache: boolean = false
+  @Trace shellLive: boolean = false
+  @Trace detailLive: boolean = false
+  readonly cache: ConversationCache = new ConversationCache()
   // 仍然串行发送，但只锁住等待本次回执的草稿，允许切换后编辑另一会话。
   @Trace private sendingKey: string = ''
   // 附件挑选期间可能重新进入编辑页并完成了一次发送，旧结果不可追加到下一条。
@@ -69,11 +105,15 @@ export class Client {
   @Trace responding: boolean = false
   @Trace chat: boolean = false
   @Trace threadId: string = ''
+  // 只有从待办直达条进入时，才让实时首屏优先定位审批或提问。
+  @Trace focusRequest: boolean = false
   @Trace projectId: string = ''
   @Trace draft: string = ''
   @Trace draftFlags: Map<string, boolean> = new Map()
   @Trace attachments: string = '[]'
   @Trace selection: Selection = defaults()
+  // 只在打开会话时读取一次，流式消息更新不访问本地偏好。
+  private choiceEdit?: ChoiceEdit
   @Trace workspace: boolean = false
   @Trace filePath: string = ''
   @Trace line: number = 0
@@ -95,13 +135,101 @@ export class Client {
   private relay: CloudRelay = new CloudRelay(() => this.account.jwt())
   private cloudGeneration: number = 0
   notify: Notify = new Notify()
+  // 设备级选择，和四种消息提醒独立。未授权时不主动弹出通知申请。
+  @Trace keepAlive: boolean = false
+  private backgroundSync?: BackgroundSync
   private context?: common.UIAbilityContext
+  // 页面销毁或需要重新签署时，旧实例的异步读取不能再次发起连接。
+  private disposed: boolean = false
   private generation: number = 0
   private linkThread: string = ''
   private requested: number = 0
-  foreground: boolean = true
+  @Trace foreground: boolean = true
   // 按最近阅读顺序保留 32 个位置，无需订阅列表刷新或写入磁盘。
   private positions: Map<string, ReadingPosition> = new Map()
+
+  /** 列表只用于预览，发送、停止和审批都要等对应会话的实时首屏。 */
+  @Computed
+  get canInteract(): boolean {
+    return this.status === 'online' && this.shellLive && (!this.threadId || this.detailLive)
+  }
+
+  /** 直连授权和云账号分开清理，账号切换后不复用同一主机的旧内容。 */
+  private cacheScope(host: Host): string {
+    return host.cloud ? 'cloud:' + JSON.stringify([this.accountName, host.id]) : 'direct:' + host.id
+  }
+
+  /** 仅记住最近一台云主机的显示名称，按账号及环境摘要匹配，不保存连接地址或授权。 */
+  private rememberCloudTitle(host: Host): void {
+    const key = cacheKey(this.cacheScope(host))
+    if (!key || !host.label.trim()) return
+    if (this.store.get('cloudTitleScope') === key && this.store.get('cloudTitle') === host.label) return
+    this.store.put('cloudTitleScope', key)
+    this.store.put('cloudTitle', host.label)
+  }
+
+  /** 用量和会话按同一个授权范围隔离，退出云账号时不再提供旧主机的范围。 */
+  usageScope(): string {
+    if (!this.current || (this.current.cloud && !this.accountName)) return ''
+    return this.cacheScope(this.current)
+  }
+
+  /** 主机确认删除后同时丢弃本机预览，不删除该设备的其他会话。 */
+  forgetDetail(id: string): void {
+    if (this.current) this.cache.removeDetail(this.cacheScope(this.current), id)
+    const key = this.choiceKey(id)
+    if (key) this.store.put(key, '')
+  }
+
+  /** 切回主机时同步命中内存；冷启动读取文件与联网并行，不触发通知或草稿确认。 */
+  private restoreList(scope: string, gen: number): void {
+    const cached = this.cache.peekShell(scope)
+    this.shell = cached ?? { projects: [], threads: [], models: [] }
+    this.readingListCache = !cached
+    if (cached) return
+    this.cache.loadShell(scope).then((preview?: Shell) => {
+      if (preview && gen === this.generation && !this.shellLive) {
+        this.shell = preview
+        console.debug('codex-t3缓存 阶段=列表 来源=本机文件')
+      }
+    }).catch(() => {
+      // 缓存可由系统回收，继续等待主机快照。
+    }).finally(() => {
+      if (gen === this.generation) this.readingListCache = false
+    })
+  }
+
+  /** 回读只对本次打开生效。无论缓存命中与否，实时首屏都由 Session 独立获取。 */
+  private restoreDetail(id: string, ticket: number): void {
+    this.detailLive = false
+    this.readingDetailCache = false
+    this.opening = false
+    if (!id || !this.current) {
+      this.detail = { id, messages: [], queue: [], older: false }
+      return
+    }
+    const scope = this.cacheScope(this.current)
+    const cached = this.cache.peekDetail(scope, id)
+    this.detail = cached ?? { id, messages: [], queue: [], older: false }
+    if (cached) {
+      console.debug('codex-t3缓存 阶段=会话 来源=内存')
+      return
+    }
+    this.opening = true
+    this.readingDetailCache = true
+    this.cache.loadDetail(scope, id).then((preview?: Detail) => {
+      if (ticket !== this.requested || this.detailLive || preview?.id !== id) return
+      this.detail = preview
+      this.opening = false
+      console.debug('codex-t3缓存 阶段=会话 来源=本机文件')
+    }).catch(() => {
+      // 文件缺失时，只有仍在请求主机的会话需要骨架屏。
+    }).finally(() => {
+      if (ticket !== this.requested) return
+      this.readingDetailCache = false
+      if (this.status === 'offline' || this.status === 'expired') this.opening = false
+    })
+  }
 
   /** 使用环境和会话共同定位，直连和中继连接到同一环境时共享位置。 */
   readingKey(): string {
@@ -127,6 +255,16 @@ export class Client {
   async init(context: common.UIAbilityContext): Promise<void> {
     this.context = context
     this.store.init(context)
+    this.keepAlive = this.store.get('keepAlive') === '1'
+    this.backgroundSync = new BackgroundSync(context, () => this.foreground, async (active: () => boolean) => {
+      if (!this.session || !this.shellLive || this.status !== 'online') return false
+      return this.session.checkBackgroundShell(active)
+    }, (message: string) => {
+      this.setKeepAlive(false)
+      this.log(message)
+      this.error = message
+    })
+    this.cache.init(context)
     this.font = Number(this.store.get('font', '16'))
     this.byActivity = this.store.get('sort') === 'activity'
     this.byProject = this.store.get('group') !== 'flat'
@@ -138,20 +276,35 @@ export class Client {
     this.theme = Number(this.store.get('theme', '-1'))
     this.applyTheme(this.theme)
     this.hosts = await this.store.load()
+    if (this.disposed) return
     try {
-      this.accountName = this.account.restore(await this.store.account())
+      const account = await this.store.account()
+      if (this.disposed) return
+      this.accountName = this.account.restore(account)
     } catch {
       this.cloudError = '无法恢复账号授权，请重新登录'
     }
+    if (this.disposed) return
     EntryRoute.route = () => this.handleRoute()
+    this.network.start(() => {
+      if (this.foreground) this.scheduleRoutes()
+      else this.checkOnResume = true
+    })
     EntryRoute.resume = () => {
-      if (this.current && this.status === 'offline' && this.transport?.retryPending) this.switchHost(this.current)
+      if (this.checkOnResume || (this.status === 'offline' && this.transport?.retryPending)) {
+        this.checkOnResume = false
+        this.scheduleRoutes()
+      }
     }
     // 普通冷启动先恢复上次的环境。云端地址和凭据仍由中继按环境标识重新签发。
     const savedId = this.store.get('current')
     const restoringCloud = !!this.accountName && this.store.get('viaCloud') === '1'
     if (restoringCloud && savedId && !EntryRoute.pending) {
-      this.switchHost({ id: savedId, label: 'T3 Connect', cloud: true, url: '', token: '' })
+      const host: Host = { id: savedId, label: '云端主机', cloud: true, url: '', token: '' }
+      const key = cacheKey(this.cacheScope(host))
+      if (key && key === this.store.get('cloudTitleScope')) host.label = this.store.get('cloudTitle') || host.label
+      this.switchHost(host)
+      this.scheduleRoutes()
       this.ready = true
       this.syncCloud()
       return
@@ -160,6 +313,7 @@ export class Client {
     if (this.accountName && EntryRoute.pending && !EntryRoute.pending.startsWith('t3code://pair?')) {
       await this.syncCloud()
     } else if (this.accountName) this.syncCloud()
+    if (this.disposed) return
     if (EntryRoute.pending) this.handleRoute()
     this.ready = true
     if (!this.current && restoringCloud && !this.link) {
@@ -169,13 +323,16 @@ export class Client {
       return
     }
     if (!this.current && this.hosts.length > 0 && !this.link) {
-      this.switchHost(this.hosts.find(h => h.id === savedId) ?? this.hosts[0])
+      const last = this.store.get('currentRoute')
+      this.switchHost(this.hosts.find(h => h.id === savedId && h.assetId === last) ??
+        this.hosts.find(h => h.id === savedId) ?? this.hosts[0])
+      this.scheduleRoutes()
     }
   }
 
   /** 登录后按官方账号的环境清单显示云端主机，保留独立的局域网配对。 */
   async syncCloud(): Promise<void> {
-    if (this.syncing || !this.accountName) return
+    if (this.disposed || this.syncing || !this.accountName) return
     const gen = ++this.cloudGeneration
     this.syncing = true
     this.cloudError = ''
@@ -184,9 +341,15 @@ export class Client {
       if (gen !== this.cloudGeneration) return
       this.cloudHosts = result
       // 主机列表较晚返回时仅补齐当前云主机信息，不重复连接，也不切回用户已经离开的主机。
-      if (this.current?.cloud && !this.current.url) {
+      if (this.current?.cloud && !this.current.directKind) {
         const host = result.find(item => item.id === this.current?.id)
-        if (host) this.current = host
+        if (host && (!this.current.url || this.current.label !== host.label)) {
+          this.current = host
+          this.rememberCloudTitle(host)
+        }
+      }
+      if (this.current && (this.status === 'offline' || this.status === 'expired') && this.routes.length > 1) {
+        this.scheduleRoutes(true)
       }
     } catch (error) {
       if (gen === this.cloudGeneration) this.cloudError = (error as Error).message
@@ -197,10 +360,15 @@ export class Client {
 
   /** 退出中继账号时撤销当前设备的登录，保留本地配对和草稿。 */
   async signOut(): Promise<void> {
+    this.cancelRoutes()
     this.cloudGeneration++
+    this.cache.clearCloud()
+    this.store.put('cloudTitleScope', '')
+    this.store.put('cloudTitle', '')
     this.syncing = false
     this.cloudError = ''
     this.cloudHosts = []
+    this.discovered = []
     this.accountName = ''
     if (this.current?.cloud) {
       this.disconnect()
@@ -211,12 +379,33 @@ export class Client {
     await this.account.logout()
   }
 
+  /** 有连接时立即生效，尚未连接时在取得实时会话后启动。 */
+  setKeepAlive(enabled: boolean): void {
+    if (this.disposed) return
+    this.keepAlive = enabled
+    this.store.put('keepAlive', enabled ? '1' : '')
+    this.backgroundSync?.setActive(enabled && this.shellLive && this.status === 'online')
+  }
+
+  /** 进入后台后才需要运行锁，回到前台时释放。 */
+  setForeground(visible: boolean): void {
+    this.foreground = visible
+    this.backgroundSync?.visibilityChanged()
+    if (visible && this.keepAlive && this.shellLive && this.status === 'online') this.backgroundSync?.setActive(true)
+  }
+
   /** 只在页面退出时解除应用级回调。 */
   dispose(): void {
+    this.disposed = true
+    this.backgroundSync?.setActive(false)
+    this.network.stop()
+    this.cancelRoutes()
     this.cloudGeneration++
     this.generation++
+    this.requested++
     this.session?.close()
     this.transport?.close()
+    this.cache.flush()
     this.store.flush()
     EntryRoute.route = undefined
     EntryRoute.resume = undefined
@@ -268,9 +457,12 @@ export class Client {
       const host = await Transport.pair(this.link)
       this.link = ''
       try {
+        const old = this.hosts.find(item => routeKey(item) === routeKey(host))
+        if (old) host.assetId = old.assetId ?? old.id
         await this.store.save(host)
-        this.hosts = [host, ...this.hosts.filter(item => item.id !== host.id)]
-        this.store.put('hosts', JSON.stringify(this.hosts.map(item => item.id)))
+        this.hosts = [host, ...this.hosts.filter(item => routeKey(item) !== routeKey(host))]
+        this.store.put('hosts', JSON.stringify(this.hosts.map(item => item.assetId ?? item.id)))
+        this.store.flush()
       } catch {
         this.error = '系统凭据保存失败，本次仅临时连接'
       }
@@ -285,16 +477,26 @@ export class Client {
 
   /** 删除手机端配对信息，不操作远端项目。 */
   async remove(host: Host): Promise<void> {
-    await this.store.forget(host.id)
-    this.hosts = this.hosts.filter(row => row.id !== host.id)
-    this.store.put('hosts', JSON.stringify(this.hosts.map(item => item.id)))
-    if (this.current?.id !== host.id || this.current?.cloud) return
+    await this.store.forget(host.assetId ?? host.id)
+    this.cancelRoutes()
+    this.hosts = this.hosts.filter(row => routeKey(row) !== routeKey(host))
+    if (!this.hosts.some(row => row.id === host.id)) this.cache.forget(this.cacheScope(host))
+    this.store.put('hosts', JSON.stringify(this.hosts.map(item => item.assetId ?? item.id)))
+    if (!this.isCurrentRoute(host)) return
+    const next = this.hosts.concat(this.cloudHosts).find(row => row.id === host.id)
+    if (next) {
+      this.switchHost(next)
+      this.scheduleRoutes()
+      return
+    }
     this.disconnect()
     if (this.hosts.length) this.switchHost(this.hosts[0])
   }
 
   /** 移除活动授权后使所有旧回调失效。 */
   private disconnect(): void {
+    this.backgroundSync?.setActive(false)
+    this.cancelRoutes()
     this.generation++
     this.requested++
     this.sendingKey = ''
@@ -305,9 +507,15 @@ export class Client {
     this.session = null
     this.status = 'offline'
     this.chat = false
+    this.shellLive = false
+    this.detailLive = false
+    this.readingListCache = false
+    this.readingDetailCache = false
+    this.opening = false
     this.shell = { projects: [], threads: [], models: [] }
     this.detail = { id: '', messages: [], queue: [], older: false }
     this.threadId = ''
+    this.focusRequest = false
     this.projectId = ''
     this.draft = ''
     this.attachments = '[]'
@@ -315,42 +523,199 @@ export class Client {
     this.notify.reset()
   }
 
-  /** 主机切换后丢弃旧连接的迟到回调。重连复用当前会话与草稿。 */
-  switchHost(host: Host): void {
+  /** 新增线路时自动探测。重连返回同一组地址时，尊重用户刚刚手选的线路。 */
+  private learnRoutes(endpoints: Object[], automatic: boolean): void {
+    if (!this.current?.cloud) return
+    const next = reportedRoutes(this.current, endpoints)
+    const previous = this.discovered.map(routeKey).sort()
+    if (JSON.stringify(next.map(routeKey).sort()) === JSON.stringify(previous)) return
+    this.discovered = next
+    console.info('codex-t3线路 主机发布直连数=' + next.length + ' 尾网数=' + next.filter(h => h.directKind === 'tailnet').length)
+    if (automatic && next.length) this.scheduleRoutes()
+  }
+
+  /** 合并当前环境的手动配对、账号直连与云端入口，同一地址只列一次。 */
+  @Computed
+  get routes(): Host[] {
+    if (!this.current) return []
+    const learned = this.discovered.filter(h => !this.hosts.some(saved => routeKey(saved) === routeKey(h)))
+    return routesFor(this.current, this.hosts.concat(learned), this.cloudHosts)
+  }
+
+  /** 主机标识相同的多条直连地址仍需分别标识选中状态。 */
+  isCurrentRoute(host: Host): boolean {
+    return !!this.current && routeKey(host) === routeKey(this.current)
+  }
+
+  /** 手动选择的线路立即生效，不改动其他主机的连接方式。 */
+  selectHost(host: Host): void {
+    if (this.current?.id === host.id && !this.isCurrentRoute(host)) {
+      this.refreshRoutes(true, host)
+    } else if (this.isCurrentRoute(host) && this.status === 'online') {
+      this.overlay = ''
+    } else {
+      this.switchHost(host)
+    }
+  }
+
+  /** 退出账号、切换主机和删除地址时使旧探测失效。 */
+  private cancelRoutes(): void {
+    this.routeRevision++
+    clearTimeout(this.routeTimer)
+    this.attempt.cancel()
+    this.refreshingRoutes = false
+  }
+
+  /** 网络变化、冷启动和断线共用选路。断线时先检查其他线路，原连接仍按原间隔重试。 */
+  private scheduleRoutes(failed: boolean = false): void {
+    if (!this.current || (failed && this.routes.length < 2)) return
+    clearTimeout(this.routeTimer)
+    this.routeTimer = setTimeout(() => {
+      if (failed && this.status === 'online') return
+      if (this.refreshingRoutes || this.sending || this.responding) {
+        this.scheduleRoutes(failed)
+        return
+      }
+      this.refreshRoutes(false, undefined, failed)
+    }, failed ? 300 : 550)
+  }
+
+  /** 并行测量，同类线路按耗时尝试。只在候选握手成功后交接，旧连接不会因刷新被提前关闭。 */
+  async refreshRoutes(manual: boolean = true, selected?: Host, failed: boolean = false): Promise<void> {
+    const current = this.current
+    if (!current || (this.refreshingRoutes && !selected)) return
+    this.cancelRoutes()
+    const revision = this.routeRevision
+    this.refreshingRoutes = true
+    if (manual) this.routeTip = ''
+    try {
+      if (!selected && !failed && current.cloud && this.status === 'online' && this.session) {
+        const endpoints = await this.session.discoverRoutes()
+        if (revision !== this.routeRevision) return
+        if (endpoints) this.learnRoutes(endpoints, false)
+      }
+      const routes = selected ? [selected] : this.routes
+      const results = await probeRoutes(routes)
+      if (revision !== this.routeRevision) return
+      for (const result of results) {
+        // 云主机清单尚未到达时没有测速地址，此时不显示失败。
+        if (result.host.url) this.routeDelays.set(routeKey(result.host), result.delay)
+      }
+      for (const result of results) {
+        const host = result.host
+        const active = this.isCurrentRoute(host)
+        if (active && failed) continue
+        if (active && (this.status === 'online' || this.status === 'connecting') &&
+          (result.delay >= 0 || routes.length === 1 || (host.cloud && !host.directKind))) {
+          if (manual) this.routeTip = '当前线路 · ' + routeLabel(host) +
+            (result.delay >= 0 ? ' · ' + result.delay + ' ms' : ' · 暂未测得延迟')
+          return
+        }
+        // 托管地址可能已轮换。云端最终通过官方中继重新授权，不能只凭旧地址探测失败将它排除。
+        if ((!host.cloud || host.directKind) && result.delay < 0) continue
+        if (active && this.status === 'connecting') continue
+        const ready = await this.attempt.open(host, this.relay, this.transport ?? undefined)
+        if (revision !== this.routeRevision) {
+          ready?.close()
+          return
+        }
+        if (!ready?.connected) {
+          this.routeDelays.set(routeKey(host), -1)
+          continue
+        }
+        if (this.sending || this.responding || (failed && this.status === 'online')) {
+          ready.close()
+          if (manual) this.routeTip = '操作进行中，已保留当前线路'
+          if (!manual && (this.sending || this.responding)) this.scheduleRoutes(failed)
+          return
+        }
+        this.switchHost(host, ready)
+        if (selected && this.overlay === 'hosts') this.overlay = ''
+        if (manual) this.routeTip = '已连接 · ' + routeLabel(host) + (result.delay > 0 ? ' · ' + result.delay + ' ms' : '')
+        return
+      }
+      if (manual) this.routeTip = this.status === 'online' ? '未找到可用的新线路，保留当前连接' : '暂时没有可用线路'
+    } finally {
+      if (revision === this.routeRevision) this.refreshingRoutes = false
+    }
+  }
+
+  /** 同一台电脑切换线路保留会话和草稿，只有切换环境才重置页面。 */
+  switchHost(host: Host, ready?: Transport): void {
+    if (this.disposed) {
+      ready?.close()
+      return
+    }
+    this.cancelRoutes()
+    const scope = this.cacheScope(host)
     const same = this.current?.id === host.id
+    const previousChoice = same && this.choiceEdit ? this.choiceKey(this.threadId) : ''
     const gen = ++this.generation
     this.session?.close()
     this.transport?.close()
-    this.overlay = ''
-    this.linkThread = ''
+    if (!same || !ready) this.overlay = ''
+    if (!same) this.linkThread = ''
     this.requested++
     // 原连接关闭时尚未收到回执，当前草稿继续按已保存的发送标识锁定。
     const interrupted = same && this.chat && this.sendingKey === this.draftKey()
     this.sendingKey = ''
     if (interrupted) this.restoreDraft()
     this.responding = false
+    this.shellLive = false
+    this.detailLive = false
+    this.readingDetailCache = false
+    this.opening = false
+    if (!same || this.readingListCache) this.restoreList(scope, gen)
     if (!same) {
+      this.discovered = []
+      this.routeDelays.clear()
       this.threadId = ''
+      this.focusRequest = false
       this.projectId = ''
       this.chat = false
       this.workspace = false
-      this.shell = { projects: [], threads: [], models: [] }
       this.detail = { id: '', messages: [], queue: [], older: false }
       this.tab = 0
       this.notify.reset()
     }
     this.current = host
+    if (previousChoice && this.choiceEdit && previousChoice !== this.choiceKey(this.threadId)) {
+      this.saveChoice(this.choiceEdit.base, this.choiceEdit.choice)
+      this.store.put(previousChoice, '')
+    }
     this.store.put('current', host.id)
     this.store.put('viaCloud', host.cloud ? '1' : '')
+    this.store.put('currentRoute', host.assetId ?? '')
+    if (host.cloud && host.url) this.rememberCloudTitle(host)
     this.loading = true
-    const transport = new Transport((status: string, reason: string) => {
+    const onStatus = (status: string, reason: string, verifiedLabel?: string): void => {
       if (gen !== this.generation) return
       this.status = status
+      if (status === 'expired') this.backgroundSync?.setActive(false)
       this.reason = reason
-      this.log(status === 'online' ? '主机已连接' : host.cloud ? '云端连接状态 ' + status : reason || status)
-      if (status === 'online') this.refresh(gen)
-      else this.loading = status === 'connecting'
-    })
+      this.log(routeLabel(host) + ' · ' + (status === 'online' ? '主机已连接' : host.cloud ? '云端连接状态 ' + status : reason || status))
+      if (status === 'online') {
+        // 首次升级没有名称缓存时，复用连接时已校验的主机信息，无需等其他主机完成探测。
+        if (this.current?.cloud && this.transport?.endpoint) {
+          this.current = { id: host.id, cloud: true, directKind: host.directKind, label: verifiedLabel || this.current.label,
+            url: this.transport.endpoint, token: '' }
+          this.rememberCloudTitle(this.current)
+          // 冷启动时真实地址来自握手，补测一次，避免已在线的云主机始终没有延迟。
+          const key = routeKey(this.current)
+          if ((this.routeDelays.get(key) ?? -1) < 0) {
+            Transport.measure(this.current).then((delay: number) => {
+              if (gen === this.generation && delay > 0 && !this.refreshingRoutes) this.routeDelays.set(key, delay)
+            })
+          }
+        }
+        this.refresh(gen)
+      } else {
+        if (status === 'offline' || status === 'expired') this.scheduleRoutes(true)
+        this.loading = status === 'connecting'
+        if (!this.loading) this.opening = false
+      }
+    }
+    const transport = ready ?? new Transport(onStatus)
     if (host.cloud) transport.setRelay(this.relay)
     this.transport = transport
     this.session = new Session(transport, (value: Shell) => {
@@ -358,14 +723,24 @@ export class Client {
       this.notify.update(host.id, this.foreground && this.chat && this.tab === 0 ? this.threadId : '', value.threads, this.flags, host.cloud === true)
       const previous = this.active()
       const next = value.threads.find(item => item.id === this.threadId)
-      if (next && (!previous || JSON.stringify(previous.selection) === JSON.stringify(this.selection)) &&
-        JSON.stringify(next.selection) !== JSON.stringify(this.selection)) this.selection = copyChoice(next.selection)
+      if (!this.shellLive && next) this.projectId = next.project
+      // 先从缓存打开时，首份实时配置必须参与合并，不能把预览占位值当作用户修改。
+      if (next && (!this.shellLive || !previous || !sameChoice(previous.selection, next.selection))) {
+        this.syncChoice(next.selection)
+      }
       this.shell = value
+      this.shellLive = true
+      if (this.keepAlive && this.foreground && this.status === 'online') this.backgroundSync?.setActive(true)
+      this.readingListCache = false
+      this.cache.saveShell(scope, value)
       this.loading = false
       if (this.chat && !this.threadId && this.pending) this.resumeLaunch()
     }, (value: Detail) => {
       if (gen !== this.generation || value.id !== this.threadId) return
       this.detail = value
+      this.detailLive = true
+      this.readingDetailCache = false
+      this.cache.saveDetail(scope, value)
       if (this.pending) this.matchSent(this.draftKey())
       if (this.launchKey) this.matchSent(this.launchKey)
       this.opening = false
@@ -375,7 +750,13 @@ export class Client {
       if (this.status === 'online') this.error = reason
       this.opening = false
       this.loading = false
+    }, (endpoints: Object[]) => {
+      if (gen === this.generation) this.learnRoutes(endpoints, true)
     })
+    if (ready) {
+      ready.adopt(onStatus)
+      return
+    }
     transport.connect(host).catch(() => {
       if (gen === this.generation) this.loading = false
     })
@@ -383,6 +764,8 @@ export class Client {
 
   /** 等列表就绪后再恢复会话，避免跨主机误跳转。 */
   private async refresh(gen: number): Promise<void> {
+    // 连接建立后用户可能已经从本机列表点开了另一会话，避免二次请求相同首屏。
+    const ticket = this.requested
     try {
       await this.session?.start()
       if (gen !== this.generation) return
@@ -391,13 +774,14 @@ export class Client {
         const target = this.linkThread
         this.linkThread = ''
         this.open(target)
-      } else if (this.chat && this.threadId) {
+      } else if (ticket === this.requested && this.chat && this.threadId) {
         await this.session?.open(this.threadId)
       }
     } catch (e) {
       if (gen === this.generation) {
         if (this.status === 'online') this.error = (e as Error).message
         this.loading = false
+        if (ticket === this.requested) this.opening = false
       }
     }
   }
@@ -492,8 +876,70 @@ export class Client {
     return result
   }
 
+  /** 使用与会话缓存相同的账号、主机和会话范围，不写入新会话默认设置。 */
+  private choiceKey(id: string): string {
+    const key = id ? cacheKey(this.usageScope(), id) : ''
+    return key ? 'choice_' + key : ''
+  }
+
+  /** 读取已确认但尚未同步的选择，损坏的本机偏好不影响打开会话。 */
+  private readChoice(id: string): ChoiceEdit | undefined {
+    const key = this.choiceKey(id)
+    const raw = key ? this.store.get(key) : ''
+    if (!raw) return undefined
+    try {
+      const edit = JSON.parse(raw) as ChoiceEdit
+      if (edit?.base && edit.choice) return edit
+    } catch {
+      // 无法恢复时回到电脑提供的配置。
+    }
+    this.store.put(key, '')
+    return undefined
+  }
+
+  /** 仅保存当前会话与电脑的差异。回到原选项或电脑已确认后清除本地记录。 */
+  private saveChoice(base: Selection, choice: Selection): void {
+    const key = this.choiceKey(this.threadId)
+    if (!key) return
+    this.choiceEdit = sameChoice(base, choice) ? undefined : { base: copyChoice(base), choice: copyChoice(choice) }
+    this.store.put(key, this.choiceEdit ? JSON.stringify(this.choiceEdit) : '')
+    this.store.flush()
+  }
+
+  /** 确认选择或切换计划模式时立即记住，不依赖随后是否发送消息。 */
+  selectChoice(choice: Selection): void {
+    const base = this.choiceEdit?.base ?? this.active()?.selection
+    if (base && !sameChoice(this.selection, choice)) this.saveChoice(base, choice)
+    this.selection = copyChoice(choice)
+  }
+
+  /** 电脑改动的字段以实时快照为准，其他字段保留本机尚未发送的调整。 */
+  private syncChoice(remote: Selection): void {
+    const edit = this.choiceEdit
+    const next = copyChoice(remote)
+    if (edit) {
+      if (sameModel(edit.base, remote)) {
+        next.provider = edit.choice.provider
+        next.model = edit.choice.model
+        next.effort = edit.choice.effort
+      }
+      if (edit.base.mode === remote.mode) next.mode = edit.choice.mode
+      if (edit.base.plan === remote.plan) next.plan = edit.choice.plan
+      if (!sameChoice(edit.base, remote)) this.saveChoice(remote, next)
+    }
+    if (!sameChoice(this.selection, next)) this.selection = next
+  }
+
   /** 保持同一份详情状态，切换断点时不触发第二次拉取。 */
-  open(id: string, project: string = ''): void {
+  open(id: string, project: string = '', focusRequest: boolean = false): void {
+    this.focusRequest = focusRequest
+    // 平板从同一会话的待办条定位时，保留正在填写的表单、草稿及原订阅。
+    if (focusRequest && this.chat && id === this.threadId && this.detailLive) {
+      this.overlay = ''
+      this.workspace = false
+      this.tab = 0
+      return
+    }
     const ticket = ++this.requested
     this.tab = 0
     this.overlay = ''
@@ -505,7 +951,10 @@ export class Client {
     this.threadId = id
     const item = this.active()
     this.projectId = item?.project ?? project
-    this.selection = item ? copyChoice(item.selection) : id ? this.selection : this.defaultSelection()
+    this.choiceEdit = this.readChoice(id)
+    if (item && this.shellLive) this.syncChoice(item.selection)
+    else if (id) this.selection = copyChoice(this.choiceEdit?.choice ?? item?.selection ?? defaults())
+    else this.selection = this.defaultSelection()
     this.launchKey = ''
     this.restoreDraft()
     if (!id && this.pending && this.resumeLaunch()) return
@@ -513,9 +962,9 @@ export class Client {
       const key = 'draft_' + this.current?.id + '_new_' + this.projectId
       if (this.savedIds(key)?.threadId === id) this.launchKey = key
     }
-    this.detail = { id: id, messages: [], queue: [], older: false }
-    this.opening = !!id
-    this.session?.open(id).catch((e: Error) => {
+    this.restoreDetail(id, ticket)
+    // 离线点击只展示本机内容并释放上次订阅。连接恢复时 refresh 会接回当前会话。
+    this.session?.open(this.status === 'online' ? id : '').catch((e: Error) => {
       if (ticket === this.requested) {
         this.opening = false
         this.error = e.message
@@ -527,8 +976,12 @@ export class Client {
   leave(): void {
     this.requested++
     this.chat = false
+    this.opening = false
+    this.readingDetailCache = false
+    this.detailLive = false
     this.workspace = false
     this.threadId = ''
+    this.focusRequest = false
     this.session?.open('').catch(() => {})
   }
 
@@ -556,6 +1009,7 @@ export class Client {
 
   /** 断线时新建请求的回执可能丢失，按预先分配的会话标识找回。 */
   private resumeLaunch(): boolean {
+    if (!this.shellLive) return false
     const key = this.draftKey()
     const launch = this.savedIds(key)
     if (!launch || !this.shell.threads.some(t => t.id === launch.threadId)) return false
@@ -595,7 +1049,7 @@ export class Client {
 
   /** 按当前运行状态由协议层区分补充、排队及新任务。 */
   async send(queue: boolean = false, planText: string = ''): Promise<void> {
-    if (!this.session || this.sending || this.status !== 'online' || this.draftLocked) return
+    if (!this.session || this.sending || !this.canInteract || this.draftLocked) return
     const text = this.draft.trim()
     if (!text && this.attachments === '[]') return
     if (!this.shell.models.some(m => m.provider === this.selection.provider && m.model === this.selection.model)) {
@@ -638,7 +1092,7 @@ export class Client {
 
   /** 主机收到审批决定后再解除忙碌状态。 */
   async answer(id: string, decision: string, json: string): Promise<void> {
-    if (!this.session || this.responding || this.status !== 'online') return
+    if (!this.session || this.responding || !this.canInteract) return
     const gen = this.generation
     this.responding = true
     try {

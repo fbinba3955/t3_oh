@@ -2,11 +2,11 @@
 
 **English** · [简体中文](./README.zh-CN.md)
 
-**t3_oh 0.1.0** is an unofficial, native ArkTS and ArkUI port of the T3 Code mobile client. Use a phone, foldable or tablet to continue a coding session, approve a command or review a diff. Your computer runs T3 Code and the agents, and keeps the project files. The app currently uses Simplified Chinese.
+**T3oh 0.1.0** is an unofficial, native ArkTS and ArkUI port of the T3 Code mobile client. Use a phone, foldable or tablet to continue a coding session, approve a command or review a diff. Your computer runs T3 Code and the agents, and keeps the project files. The app currently uses Simplified Chinese.
 
 ![T3 Code on a HarmonyOS tablet in dark mode, with threads on the left, a conversation in the middle and a code diff on the right](./docs/images/tablet-workspace.png)
 
-*Tablet view with the workspace open. This screenshot shows an earlier navigation layout. The workspace now starts collapsed, and Usage replaces Tasks in the default navigation bar.*
+*This screenshot shows an earlier tablet layout. The current wide layout uses a left navigation rail and opens the workspace on demand.*
 
 ## Connect to a computer
 
@@ -15,9 +15,13 @@ Start T3 Code on the computer and configure an agent there. Choose either connec
 - **Direct pairing** — In the desktop app, open **Settings → Sharing & access** and create a pairing link. Tap **扫码配对** to scan the QR code, or paste the full link. The device must be able to reach the address in the link. An address alone cannot authorize a connection.
 - **T3 Connect** — Enable T3 Connect on the computer. In the app, sign in with an email verification code or your T3 account password, then select the computer.
 
-Open an existing thread or start one with or without a project. On subsequent launches, the thread list opens while the app reconnects to the saved host. The host selector shows the connection status.
+Open an existing thread or start one with or without a project. On subsequent launches, the thread list opens while the app reconnects to the saved host. The row below search shows connection progress or recovery actions, then switches to the project filter.
 
-The official T3 Connect relay and direct pairing over USB port forwarding have been tested. A LAN or Tailscale can provide a route to the host, but neither route has been verified for this port.
+### Choosing a route
+
+After connecting through T3 Connect, the app checks the LAN and Tailscale addresses advertised by that computer. It verifies the host identity and reuses your account authorization. You do not need to pair each advertised address separately.
+
+Tap the host name and **刷新线路** to check again, or select a route manually. The app prefers LAN, then Tailscale, other direct routes and finally T3 Connect. Within each group it tries the lowest latency first. It keeps the current connection until the new one is ready.
 
 ## Features
 
@@ -33,23 +37,43 @@ The official T3 Connect relay and direct pairing over USB port forwarding have b
 
 ### Navigation and shortcuts
 
-- **Navigation bar** — Threads, Usage and Settings appear by default. In **设置 → 底栏显示**, toggle Usage and Tasks independently. Threads and Settings stay visible. Settings also provides links to both optional pages. The collapsed tablet sidebar follows the same preferences.
+- **Switch hosts** — Tap the host name at the top left to choose a direct or cloud connection. The check mark identifies the selected connection. Choose **连接电脑主机** at the bottom of the menu to pair or manage computers.
+- **Navigation bar** — Threads, Usage and Settings appear by default. In **设置 → 底栏显示**, toggle Usage and Tasks independently. Threads and Settings stay visible. Settings also provides links to both optional pages. At 840 vp and above, a 54 vp navigation rail follows those preferences. Usage, Tasks and Settings use the full area beside it.
+- **Project filter** — Tap **全部项目** below the search box. Find a project by name or path, or choose **无项目** for threads without a project. Counts reflect the current thread search and status filter. Tap × beside the project to clear only that filter.
+- **Scrolling** — Swipe up in a long thread list to hide the search box, project filter and floating bottom bar. Swipe down to bring them back. The footer shows the matching count when filtered, totals for threads and projects on this host, and the number of distinct environments.
+- **Bell** — Off by default. Tap the bell next to the new thread button for a single list with running threads first. Within each group, the newest **user message** comes first. Streaming replies do not reorder threads. Turn it off to restore your pinned section and project grouping. The device remembers the preference independently of notifications.
+- **Subtasks** — Open subtasks from the top of their parent conversation. The parent shows the running count. Pending approvals and questions still open the relevant subtask directly. Forks remain separate threads.
+- **Settled threads** — Long-press or right-click a row to settle a thread (搞定) or undo it (撤销搞定). Settled threads keep their place in the latest list and show a gray 已搞定 badge at the lower left. A finished run uses a small status dot. Use the 已搞定 filter to view settled threads and 已归档 to view archived threads.
+- **Thread menu** — The same menu lets you pin, rename, fork from the latest turn, archive, restore or delete a thread. The agent icon and model appear at the lower right of the row. A small badge distinguishes instances of the same agent.
+- **Pending requests** — Tap the strip above the search field to jump to a pending request. Use its menu to choose among multiple requests. Batch actions are in the filter menu.
+- **Conversation** — Goals, subtasks and file changes share a horizontal row. Expand a goal to edit or clear it. Review the command before sending. When space is tight, the composer keeps attachments and a More button on the left. The menu contains file references when available, quick commands and Plan mode.
+- **Commands and tools** — Consecutive tool calls and commands collapse into a group showing the latest entry. Tap **+N** to expand it. Messages, questions and approvals stay separate.
+- **Thread settings** — Reopening a thread restores the agent, model, reasoning effort and permissions from the host. Local choices that have yet to sync survive an app restart.
+- **Workspace** — At 600 vp and above, you can collapse the thread list to give the conversation more room. Open it from the toolbar or a file link. At 600–839 vp, tap a diff line to append a reference to your draft and close the drawer. The app does not send the draft. Wider windows can show the workspace alongside the conversation.
 
-- **Bell** — Off by default. Tap it for a single list with running threads first. Within each group, the newest **user message** comes first. Streaming replies do not reorder threads. Turn it off to restore your pinned section and project grouping. The device remembers the preference independently of notifications.
-- **Thread menu** — Long-press or right-click a row to pin, rename, fork from the latest turn, archive, restore or delete a thread. The agent icon and model appear at the lower right of the row. A small badge distinguishes instances of the same agent.
-- **Conversation** — The workspace starts collapsed. Open it from the conversation toolbar or follow a file link. The edit and trash icons on a goal prepare the corresponding command for review before sending.
+## Privacy, storage and notifications
+
+On a physical device, HarmonyOS presents the [T3oh privacy policy](https://agreement-drcn.hispace.dbankcloud.cn/index.html?lang=zh&agreementId=2116017234886280576). The app checks consent for the current version before reading saved credentials, connecting to a host or starting background sync. Reopen the policy under **设置 → 隐私政策**.
+
+- **Local previews** — The app caches the thread list and recent conversation text on this device. When a preview is available, you can read it while the host syncs. Wait for live data before sending messages or acting on requests. Clear previews under **设置 → 缓存与诊断 → 会话缓存**. This keeps drafts and paired computers.
+- **Usage cache** — Today’s trend uses hourly data when available. The 7-day and 30-day views use daily totals. Token counts and estimated costs share a local summary for each account, host, date range and time zone. You can view it offline. While the report is open, it refreshes every minute. Clear it under **设置 → 缓存与诊断 → 用量缓存**. Quotas still come from the live host.
+- **Background sync** — Off by default. Enable **设置 → 在线通知 → 后台保活** and allow notifications to see a live status notification while connected. In the background the app checks the host’s thread list every 30 seconds. This uses battery and data, especially on hosts with many threads. Returning to the foreground stops periodic requests and releases the running lock. Three consecutive failed checks stop background sync.
+- **Event alerts** — Choose completion, failure, approval and question notifications separately. Alerts require a live connection and stop when the app exits.
 
 ## Verification and limits
 
-Of 83 planned features, 78 have had their main flow tested. Checks covered phone, foldable and tablet emulators and a physical tablet.
+The main flow has been tested for 78 of the 83 features on the original checklist. Checks covered emulators, a physical tablet and a foldable phone. On the foldable, checks included system consent, opening the hosted policy, reconnecting over Tailscale and syncing with the screen off.
 
-- **Partially tested** — Automatic reconnection and T3 Connect still need checks during network changes. Single-choice and free-text answers worked. Multiple selection needs a provider that sends a real `multiSelect` question.
+- **Partially tested** — Switching from the relay to Tailscale worked on a physical phone. Wi-Fi to cellular handoff, long screen-off sessions and consent after a policy update still need verification. Single-choice and free-text answers worked. Multiple selection needs a provider that sends a real `multiSelect` question.
 - **Implemented, awaiting end-to-end verification** — Provider-supplied public reasoning summaries and third-party MCP sign-in, including the browser callback.
 - **Outside this release** — Direct file editing, Git write operations, PR and issue management, interactive terminals, remote device control, workflows, MCP server management and embedded MCP apps. The app also lacks provider account setup, thread sharing, voice input and read-aloud, and push notifications after exit.
 
 ## Build
 
-Open the repository root in DevEco Studio with the HarmonyOS API 26 SDK. The [entry module](./entry/src/main/ets/) targets API 26 and supports API 21 or later. Configure your own debug signing for the `default` product and run `entry` on an emulator or device. Release signing and physical foldables have not been verified.
+Open the project root in DevEco Studio with the HarmonyOS API 26 SDK. The [entry module](./entry/src/main/ets/) targets API 26 and supports API 21 or later. Configure your own signing credentials for the `default` product and run `entry`. Keep signing files and passwords local.
+
+- **Debug** — [hvigorfile.ts](./hvigorfile.ts) adds the hosted policy URL to the build manifest. Use a physical device for the system consent flow. A debug emulator can run without the hosting service. If you build a fork, replace the T3oh policy link with your own.
+- **Release** — The build omits the debug policy URL. Configure and associate the policy in AppGallery Connect before distribution. Without a current hosted declaration the app stays on the privacy check screen. Both build modes compile. Store distribution has not been verified.
 
 ## Upstream and license
 

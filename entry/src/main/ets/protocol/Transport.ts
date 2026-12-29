@@ -7,16 +7,22 @@ import { CloudRelay, proof, RelayError } from './CloudRelay'
 /** 直连主机的 token 由配对获得，云主机列表的 token 始终为空。 */
 export interface Host {
   id: string
+  // 直连凭据的资产库索引。旧记录沿用环境标识，新增地址各自使用随机索引。
+  assetId?: string
   label: string
   url: string
   token: string
+  // cloud 表示使用账号的设备绑定授权。主机发布的直连地址也使用该授权，流量不经中继。
   cloud?: boolean
+  directKind?: 'lan' | 'tailnet'
   online?: boolean
 }
 
 /** 仅在连接内部持有云端签发的会话及其到期时间，不写回主机列表。 */
 interface SessionHost extends Host {
   expiresAt?: number
+  // 主机描述中的真实名称，仅在环境标识校验通过后提供给首页。
+  verifiedLabel?: string
 }
 
 /** 同一条连接上的普通请求与流式订阅都用 Effect RPC 的请求编号关联。 */
@@ -77,7 +83,8 @@ function httpError(status: number, path: string): ConnectionError {
 }
 
 /** v0.1.18 配对使用表单，其他读取使用 JSON；对照 HTTP 契约给编排请求附上协议版本。 */
-async function request(base: string, path: string, token = '', post = false, form?: string, cloud = false): Promise<any> {
+async function request(base: string, path: string, token = '', post = false, form?: string, cloud = false,
+  timeout?: number): Promise<any> {
   if (!path.startsWith('/') || path.startsWith('//')) throw new Error('主机接口路径无效')
   const header: Record<string, string> = { Accept: 'application/json' }
   if (token) header.Authorization = (cloud ? 'DPoP ' : 'Bearer ') + token
@@ -91,8 +98,8 @@ async function request(base: string, path: string, token = '', post = false, for
     usingCache: false,
     // 不把配对表单或认证请求转交给服务端返回的第三方地址。
     maxRedirects: 0,
-    connectTimeout: 10000,
-    readTimeout: 20000,
+    connectTimeout: timeout ?? 10000,
+    readTimeout: timeout ?? 20000,
     maxLimit: 32 * 1024 * 1024
   }
   if (form !== undefined) {
@@ -146,8 +153,8 @@ async function exchangeHost(base: string, code: string, cloud = false): Promise<
 }
 
 /** 先核对环境和协议版本，防止地址被其他主机复用时误投原主机的凭据。 */
-async function describe(base: string, expectedId?: string): Promise<any> {
-  const info = await request(base, '/.well-known/t3/environment')
+async function describe(base: string, expectedId?: string, timeout?: number): Promise<any> {
+  const info = await request(base, '/.well-known/t3/environment', '', false, undefined, false, timeout)
   if (!info?.environmentId || (expectedId && expectedId !== info.environmentId)) {
     throw new ConnectionError('主机身份已变化，请检查地址并重新配对', 0, false)
   }
@@ -198,7 +205,40 @@ export class Transport {
   private cancelOpening?: () => void
 
   /** 上层仅在收到 online 后发起业务请求。 */
-  constructor(private readonly onStatus: (state: string, reason: string) => void) {}
+  constructor(private onStatus: (state: string, reason: string, verifiedLabel?: string) => void) {}
+
+  /** 只测已知端点的环境查询耗时。直连还要复核授权，云端在真正切换时重新向中继申请票据。 */
+  static async measure(host: Host): Promise<number> {
+    if (!host.url) return -1
+    const start = Date.now()
+    try {
+      await describe(host.url, host.id, 2300)
+      const delay = Math.max(1, Date.now() - start)
+      if (!host.cloud) {
+        const session = await request(host.url, '/api/auth/session', host.token, false, undefined, false, 2300)
+        if (!session?.authenticated) return -1
+      }
+      return delay
+    } catch {
+      return -1
+    }
+  }
+
+  /** 预连接可能在交接前关闭，只有握手仍有效时才允许接管。 */
+  get connected(): boolean {
+    return this.ready
+  }
+
+  /** 交接真实连接，不重放握手或写操作。 */
+  adopt(handler: (state: string, reason: string, verifiedLabel?: string) => void): void {
+    this.onStatus = handler
+    handler('online', '', this.host?.verifiedLabel)
+  }
+
+  /** 只返回已校验的主机地址，用于云端列表尚未返回时测速。 */
+  get endpoint(): string {
+    return this.ready ? this.host?.url ?? '' : ''
+  }
 
   /** 账号切换或退出时立即释放旧的云端连接，直连不受影响。 */
   setRelay(relay: CloudRelay | null): void {
@@ -216,10 +256,15 @@ export class Transport {
   }
 
   /** 切换主机先释放上一条连接，避免两个主机共享同一套订阅。 */
-  async connect(host: Host): Promise<void> {
+  async connect(host: Host, source?: Transport): Promise<void> {
     this.close()
-    // 云连接第一次必须经由中继获得授权，不能信任外部传入的历史令牌。
+    // 仅复用当前账号、同一环境的内存授权。open 在发送设备签名之前会再次校验目标环境。
     this.host = host.cloud ? { ...host, token: '', expiresAt: undefined } : host
+    const live = source?.host
+    if (host.cloud && host.url && this.relay && source?.relay === this.relay && live?.cloud &&
+        live.id === host.id && (live.expiresAt ?? 0) > Date.now() + 60000) {
+      this.host = { ...host, token: live.token, expiresAt: live.expiresAt }
+    }
     await this.open(this.host)
   }
 
@@ -228,11 +273,12 @@ export class Transport {
     if (!this.relay) throw new ConnectionError('请先登录 T3 Connect', 401, false)
     const bootstrap = await this.relay.bootstrap(host.id)
     if (gen !== this.generation) throw new ConnectionError('连接已切换')
-    await describe(bootstrap.base, host.id)
+    const base = host.directKind ? host.url : bootstrap.base
+    const info = await describe(base, host.id)
     if (gen !== this.generation) throw new ConnectionError('连接已切换')
     let access: any
     try {
-      access = await exchangeHost(bootstrap.base, bootstrap.credential, true)
+      access = await exchangeHost(base, bootstrap.credential, true)
     } catch (error) {
       if (error instanceof ConnectionError && error.status === 403 && error.retryable) {
         throw new ConnectionError(error.message + '，核对码 ' + bootstrap.verificationCode, 403, true)
@@ -242,7 +288,8 @@ export class Transport {
     if (!access?.access_token || access.token_type !== 'DPoP' || !(access.expires_in > 0)) {
       throw new ConnectionError('主机未返回绑定当前设备的授权', 0, false)
     }
-    return { ...host, url: bootstrap.base, token: access.access_token, expiresAt: Date.now() + access.expires_in * 1000 }
+    return { ...host, url: base, token: access.access_token, expiresAt: Date.now() + access.expires_in * 1000,
+      verifiedLabel: typeof info.label === 'string' ? info.label.trim() : undefined }
   }
 
   /** 在到期前重新向中继申请会话，网络暂时不可用时保留仍有效的连接。 */
@@ -341,7 +388,7 @@ export class Transport {
         this.ready = true
         this.startHeartbeat()
         resolve()
-        this.onStatus('online', '')
+        this.onStatus('online', '', this.host?.verifiedLabel)
       })
       socket.on('message', (error, data) => {
         if (gen !== this.generation) return

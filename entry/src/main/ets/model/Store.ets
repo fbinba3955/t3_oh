@@ -97,9 +97,10 @@ export class Store {
     this.flush()
   }
 
-  /** 配对完成后替换该环境旧凭据。 */
+  /** 相同地址重新配对只替换自身。新地址不用环境标识作索引，避免覆盖其他线路。 */
   async save(host: Host): Promise<void> {
-    await this.saveSecret(host.id, JSON.stringify(host))
+    if (!host.assetId) host.assetId = 'route_' + util.generateRandomUUID()
+    await this.saveSecret(host.assetId, JSON.stringify(host))
   }
 
   /** 客户端授权仅在本机首次解锁后可用。 */
@@ -122,7 +123,9 @@ export class Store {
         const records = await asset.query(data)
         if (records.length === 0) continue
         const bytes = records[0].get(asset.Tag.SECRET) as Uint8Array
-        result.push(JSON.parse(new util.TextDecoder().decodeWithStream(bytes)) as Host)
+        const host = JSON.parse(new util.TextDecoder().decodeWithStream(bytes)) as Host
+        host.assetId = id
+        result.push(host)
       } catch {
         console.warn('T3 Code 无法读取已保存的主机凭据')
       }

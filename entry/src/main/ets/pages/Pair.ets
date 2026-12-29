@@ -46,7 +46,7 @@ export struct Pair {
   /** 忘记设备需要额外确认。 */
   private forget(host: Host): void {
     this.getUIContext().showAlertDialog({
-      title: '忘记这台主机？', message: '下次连接 ' + host.label + ' 需要重新配对，电脑端数据不受影响。',
+      title: '忘记这条线路？', message: host.label + ' · ' + host.url + ' 需要重新配对，其他线路和电脑端数据不受影响。',
       primaryButton: { value: '取消', action: () => {} },
       secondaryButton: { value: '忘记', fontColor: $r('app.color.red'), action: () => {
         this.vm.remove(host).catch(() => this.vm.error = '无法移除本机凭据')
@@ -204,7 +204,7 @@ export struct Pair {
   private savedHosts() {
     Column({ space: 10 }) {
       Row({ space: 7 }) {
-        Text('已保存主机').fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.muted'))
+        Text('已保存直连线路').fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.muted'))
         Text(String(this.vm.hosts.length)).fontSize(12).fontWeight(FontWeight.Medium).fontColor($r('app.color.muted'))
           .padding({ left: 7, right: 7, top: 2, bottom: 2 }).backgroundColor($r('app.color.tile')).borderRadius(12)
         Blank()

@@ -1,9 +1,75 @@
 import { LengthMetrics } from '@kit.ArkUI'
 import { Client, copyChoice, defaults, modeLabel } from '../model/Client'
 import { ModelChoice, Project, Selection } from '../model/Types'
+import { Host } from '../protocol/Transport'
+import { routeKey, routeLabel } from '../protocol/Routes'
 import { Quota, readQuota } from '../workspace/WorkspaceData'
 import { IconBtn, Chip, AgentIcon } from './Shared'
 import { HostFolderPicker } from './HostFolderPicker'
+
+/** 同一类型配对过多个地址时增加地址说明，主机令牌始终不进入菜单。 */
+function routeName(vm: Client, host: Host): string {
+  const name = routeLabel(host)
+  return vm.routes.filter(row => routeLabel(row) === name).length > 1 ? name + ' · ' + host.url : name
+}
+
+/** 只显示真实检测结果，未测速的线路不填充延迟。 */
+function routeHint(vm: Client, host: Host): string {
+  const delay = vm.routeDelays.get(routeKey(host))
+  const hint = delay === undefined ? '' : delay < 0 ? '未测通' : delay + ' ms'
+  return [hint, vm.isCurrentRoute(host) ? '✓' : ''].filter(s => !!s).join('  ')
+}
+
+/** 菜单右侧用同色对号标记当前连接，重复点击不打断正在运行的会话。 */
+@Builder
+function hostChoice(vm: Client, host: Host) {
+  MenuItem({ content: host.id === vm.current?.id ? routeName(vm, host) :
+    host.cloud ? host.label : host.label + ' · ' + routeLabel(host), labelInfo: routeHint(vm, host) })
+    .contentFont({ weight: vm.isCurrentRoute(host) ? FontWeight.Bold : FontWeight.Regular })
+    .labelFont({ weight: vm.isCurrentRoute(host) ? FontWeight.Bold : FontWeight.Regular })
+    .accessibilitySelected(vm.isCurrentRoute(host))
+    .onClick(() => vm.selectHost(host))
+}
+
+/** 同一主机可分别通过直连和云端访问。菜单末项始终保留完整配对与管理入口。 */
+@Builder
+export function quickHostMenu(vm: Client) {
+  Menu() {
+    if (vm.current) {
+      MenuItemGroup({ header: '当前主机 · ' + vm.current.label }) {
+        ForEach(vm.routes, (host: Host) => {
+          hostChoice(vm, host)
+        }, (host: Host) => routeKey(host) + routeHint(vm, host))
+        MenuItem({ content: vm.refreshingRoutes ? '正在检测线路…' : '刷新线路',
+          startIcon: $r('sys.symbol.arrow_clockwise') })
+          .enabled(!vm.refreshingRoutes).onClick(() => vm.refreshRoutes())
+      }
+    }
+    if (vm.hosts.some(host => host.id !== vm.current?.id)) {
+      MenuItemGroup({ header: '直连' }) {
+        ForEach(vm.hosts.filter(h => h.id !== vm.current?.id), (host: Host) => {
+          hostChoice(vm, host)
+        }, (host: Host) => routeKey(host) + host.label)
+      }
+    }
+    if (vm.cloudHosts.some(host => host.id !== vm.current?.id) || vm.cloudError) {
+      MenuItemGroup({ header: vm.syncing ? '云端中继 · 同步中' : '云端中继' }) {
+        ForEach(vm.cloudHosts.filter(h => h.id !== vm.current?.id), (host: Host) => {
+          hostChoice(vm, host)
+        }, (host: Host) => host.id + host.label)
+        if (vm.cloudError && !vm.syncing) {
+          MenuItem({ content: '重新加载云主机' }).onClick(() => vm.syncCloud())
+        }
+      }
+    }
+    MenuItemGroup() {
+      MenuItem({ content: '连接电脑主机' }).onClick(() => vm.overlay = 'hosts')
+    }
+  }.onAppear(() => {
+    // 云主机清单与会话独立连接，首次读取失败时只在打开快选时补取一次。
+    if (vm.cloudError && !vm.cloudHosts.length && !vm.syncing) vm.syncCloud()
+  })
+}
 
 /** 选中态由调用方实时读取。行被列表保留时也能立即更新圆点。 */
 @Builder
@@ -124,7 +190,7 @@ export struct ProjectPicker {
         Text(this.vm.current?.label ?? '电脑').fontSize(12).fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.text')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
           .constraintSize({ maxWidth: this.vm.width < 380 ? 60 : 116 })
-        Text(this.vm.status === 'online' ? this.vm.current?.cloud ? '云端' : '直连' : '离线')
+        Text(this.vm.status === 'online' && this.vm.current ? routeLabel(this.vm.current) : '离线')
           .fontSize(11).fontColor($r('app.color.muted'))
       }.padding({ left: 10, right: 10, top: 7, bottom: 7 }).borderRadius(18).backgroundColor($r('app.color.glass'))
         .border({ width: 0.7, color: $r('app.color.line') }).shadow({ radius: 7, offsetY: 2, color: $r('app.color.shadow') })
@@ -408,7 +474,7 @@ export struct ModelPicker {
     if (this.asDefault) {
       this.vm.store.put('default_' + this.vm.current?.id, JSON.stringify(this.choice))
     } else if (!this.draft) {
-      this.vm.selection = copyChoice(this.choice)
+      this.vm.selectChoice(this.choice)
     }
     this.close(copyChoice(this.choice))
   }

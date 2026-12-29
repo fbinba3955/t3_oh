@@ -1,0 +1,5 @@
+{
+  "string": [
+    {"name": "reason_background", "value": "开启后台保活后，在后台同步电脑端会话状态和待处理请求"}
+  ]
+}

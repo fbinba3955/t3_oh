@@ -2,6 +2,8 @@ import { common, ConfigurationConstant } from '@kit.AbilityKit'
 import { fileIo as fs } from '@kit.CoreFileKit'
 import { notificationManager } from '@kit.NotificationKit'
 import { Client, modeLabel } from '../model/Client'
+import { openStatement } from '../model/Privacy'
+import { routeLabel } from '../protocol/Routes'
 import { Chip, GroupLabel } from '../components/Shared'
 
 // 只处理应用加载之前遗留的下载中间文件和 PDF 预览缓存，跳过本次仍可能在用的文件。
@@ -15,6 +17,7 @@ export struct Settings {
   @Local private expanded: boolean = false
   @Local private permission: boolean = false
   @Local private enabling: boolean = false
+  @Local private requestingSync: boolean = false
   @Local private clearing: boolean = false
   @Local private bytes: number = 0
   @Local private cacheCount: number = 0
@@ -124,7 +127,7 @@ export struct Settings {
 
   /** 统计在线项目与服务商只读取当前连接，切换后原主机信息不会继续显示。 */
   private connectionLabel(): string {
-    if (this.vm.status === 'online') return (this.vm.current?.cloud ? 'T3 Connect · ' : '直连 · ') + this.vm.shell.projects.filter(p => !p.scratch).length + ' 个项目'
+    if (this.vm.status === 'online' && this.vm.current) return routeLabel(this.vm.current) + ' · ' + this.vm.shell.projects.filter(p => !p.scratch).length + ' 个项目'
     if (this.vm.status === 'connecting') return '连接中'
     if (this.vm.status === 'expired') return '授权失效'
     return '已断开'
@@ -134,7 +137,7 @@ export struct Settings {
   @Styles
   private panel() {
     .width('100%').padding({ left: 15, right: 15 }).borderRadius(20)
-    .backgroundColor($r('app.color.panel')).border({ width: 0.6, color: $r('app.color.line') })
+    .backgroundColor($r('app.color.matte')).border({ width: 0.6, color: $r('app.color.line') })
   }
 
   /** 固定符号占位，让不同字形的标题和分割线对齐。 */
@@ -182,6 +185,7 @@ export struct Settings {
       }.width(32).height(32)
       Text(title).fontSize(15).fontColor($r('app.color.text')).layoutWeight(1)
       Toggle({ type: ToggleType.Switch, isOn: value() }).onChange(action).accessibilityText(title)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
     }.width('100%').constraintSize({ minHeight: 52 })
   }
 
@@ -308,11 +312,32 @@ export struct Settings {
     }.panel()
   }
 
+  /** 后台数据传输需要展示实况窗，只有用户主动开启时申请通知授权。 */
+  private async changeKeepAlive(on: boolean): Promise<void> {
+    if (!on) {
+      this.vm.setKeepAlive(false)
+      return
+    }
+    this.enabling = true
+    this.requestingSync = true
+    this.permission = await this.vm.notify.enable(this.getUIContext().getHostContext() as common.UIAbilityContext)
+    this.enabling = false
+    this.vm.setKeepAlive(this.permission)
+    this.requestingSync = false
+    if (!this.permission) this.vm.error = '请在系统设置中允许 T3 Code 发送通知'
+  }
+
   /** 四种事件独立保存，不把连接在线时的通知描述成退出后的推送。 */
   @Builder
   private notifications() {
     GroupLabel({ title: '在线通知', note: this.permission ? '系统已授权' : '需系统授权' })
     Column() {
+      this.switchLine($r('sys.symbol.arrow_clockwise'), '后台保活', () => this.requestingSync || this.vm.keepAlive,
+        (on: boolean) => { this.changeKeepAlive(on) })
+      Text('连接后显示实况窗。退到后台每 30 秒同步一次会话列表，会增加耗电和流量，列表越大流量越多。')
+        .fontSize(12).lineHeight(18).fontColor($r('app.color.muted')).width('100%')
+        .padding({ left: 43, right: 6, bottom: 12 })
+      this.line()
       this.switchLine($r('sys.symbol.checkmark_circle'), '任务完成', () => this.vm.flags[0], (on: boolean) => { this.setReminder(0, on) })
       this.line()
       this.switchLine($r('sys.symbol.exclamationmark_circle'), '任务失败', () => this.vm.flags[1], (on: boolean) => { this.setReminder(1, on) })
@@ -323,11 +348,29 @@ export struct Settings {
     }.enabled(!this.enabling).panel()
   }
 
-  /** 手动展示应用内连接日志。仅清理明确属于本应用上次运行的缓存。 */
+  /** 分别清理会话、用量和下载临时文件，保留配对、用户草稿和当前会话。 */
   @Builder
   private maintenance() {
     GroupLabel({ title: '缓存与诊断' })
     Column() {
+      Row({ space: 11 }) {
+        this.badge($r('sys.symbol.message'), $r('app.color.muted'), $r('app.color.tile'))
+        this.label(() => '会话缓存', () => '仅清理本机列表和正文预览，保留草稿')
+        Chip({ label: '清理', action: () => {
+          this.vm.cache.clear()
+          this.getUIContext().getPromptAction().showToast({ message: '已清理本机会话缓存' })
+        } })
+      }.width('100%').padding({ top: 14, bottom: 14 })
+      this.line()
+      Row({ space: 11 }) {
+        this.badge($r('sys.symbol.histogram'), $r('app.color.muted'), $r('app.color.tile'))
+        this.label(() => '用量缓存', () => '仅清理本机的 Token 和费用统计')
+        Chip({ label: '清理', action: () => {
+          this.vm.cache.clearUsage()
+          this.getUIContext().getPromptAction().showToast({ message: '已清理本机用量缓存' })
+        } })
+      }.width('100%').padding({ top: 14, bottom: 14 })
+      this.line()
       Row({ space: 11 }) {
         this.badge($r('sys.symbol.trash'), $r('app.color.muted'), $r('app.color.tile'))
         this.label(() => '预览与下载缓存', () => this.cacheLabel + ' · 保留配对与草稿')
@@ -356,9 +399,25 @@ export struct Settings {
     }.panel()
   }
 
-  /** 显示客户端实际使用的编排协议版本。 */
+  /** 链接不可用时留在设置页，避免展示过期版本。 */
+  private async showPrivacy(): Promise<void> {
+    try {
+      await openStatement(this.getUIContext().getHostContext() as common.UIAbilityContext)
+    } catch {
+      this.getUIContext().getPromptAction().showToast({ message: '隐私政策链接暂不可用，请稍后重试' })
+    }
+  }
+
+  /** 宽窄屏共享同一个隐私政策入口和编排协议版本。 */
   @Builder
   private signature() {
+    Column() {
+      Row({ space: 11 }) {
+        this.badge($r('sys.symbol.person_shield'), $r('app.color.muted'), $r('app.color.tile'))
+        Text('隐私政策').fontSize(15).fontColor($r('app.color.text')).layoutWeight(1)
+        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([$r('app.color.hint')])
+      }.width('100%').constraintSize({ minHeight: 56 }).onClick(() => { this.showPrivacy() })
+    }.panel()
     Text('T3 Code  ·  HarmonyOS  ·  编排协议 v2').fontSize(12).fontColor($r('app.color.hint')).padding(8)
   }
 
@@ -390,7 +449,7 @@ export struct Settings {
           this.overview()
           this.options()
         }
-      }.width('100%').constraintSize({ maxWidth: 1024 })
+      }.width('100%').constraintSize({ maxWidth: 1240 })
       .padding({ left: 16, right: 16, top: 12, bottom: this.vm.width < 600 ? 108 : 24 })
     }.width('100%').height('100%').align(Alignment.Top)
       .onAreaChange((_old: Area, area: Area) => { this.paneWidth = Number(area.width) })

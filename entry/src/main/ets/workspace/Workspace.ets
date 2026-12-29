@@ -19,6 +19,8 @@ export struct Workspace {
   @Param running: boolean = false
   @Param checkpointSequence: number = 0
   @Param compact: boolean = false
+  // md 抽屉点选即回填引用。手机和宽屏仍先选中，再按按钮确认。
+  @Param drawer: boolean = false
   @Param initialTab: string = ''
   @Param filePath: string = ''
   @Param lineNumber: number = 0
@@ -388,7 +390,7 @@ export struct Workspace {
             .fontColor(index === (isScope ? this.scope : this.tab) ? $r('app.color.segText') : $r('app.color.muted'))
         }.height(isScope ? 29 : 35).layoutWeight(1).justifyContent(FlexAlign.Center).borderRadius(18)
           .backgroundColor(index === (isScope ? this.scope : this.tab) ? $r('app.color.segActive') : Color.Transparent)
-          .shadow({ radius: index === (isScope ? this.scope : this.tab) ? 4 : 0, color: $r('app.color.shadow'), offsetY: 1 })
+          .shadow({ radius: 4, color: index === (isScope ? this.scope : this.tab) ? $r('app.color.shadow') : Color.Transparent, offsetY: 1 })
           .accessibilityText(value).accessibilitySelected(index === (isScope ? this.scope : this.tab))
           .onClick(() => this.switchView(index, isScope))
       }, (value: string) => value)
@@ -471,7 +473,7 @@ export struct Workspace {
         Text('+' + this.added).fontSize(12).fontColor($r('app.color.green')).fontWeight(FontWeight.Bold)
         Text('−' + this.removed).fontSize(12).fontColor($r('app.color.red')).fontWeight(FontWeight.Bold)
         Blank()
-        Text(this.threadId ? '点选行引用' : '只读').fontSize(12).fontColor($r('app.color.hint'))
+        Text(this.threadId ? (this.drawer ? '点行填入草稿' : '点选行引用') : '只读').fontSize(12).fontColor($r('app.color.hint'))
       }.width('100%').padding({ left: 4, right: 4 })
     }
   }
@@ -507,7 +509,18 @@ export struct Workspace {
           row.kind === 'hunk' ? $r('app.color.tile') : Color.Transparent)
         .border({ width: 1, color: this.selected === index ? $r('app.color.blue') : Color.Transparent })
         .onClick(() => {
-          if (row.number && this.threadId) this.selected = this.selected === index ? -1 : index
+          if (!row.number || !this.threadId) return
+          if (this.drawer) {
+            // 删除行只有旧文件的行号，沿用带原文和轮次的引用，避免跳到新文件的错误位置。
+            if (row.kind === 'del') {
+              this.selected = index
+              this.quoteRow()
+            } else {
+              this.onFeedback('@' + row.path + ':L' + row.number + ' ')
+            }
+          } else {
+            this.selected = this.selected === index ? -1 : index
+          }
         })
     }
   }
@@ -823,6 +836,6 @@ export struct Workspace {
         }
       }
     }.width('100%').height('100%').padding(this.compact ? 10 : 14)
-      .backgroundColor(this.compact ? $r('app.color.elev') : $r('app.color.bg'))
+      .backgroundColor(this.drawer ? Color.Transparent : this.compact ? $r('app.color.elev') : $r('app.color.bg'))
   }
 }

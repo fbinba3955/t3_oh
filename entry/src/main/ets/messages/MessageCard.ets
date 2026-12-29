@@ -1,8 +1,32 @@
+import { FrameCallback } from '@kit.ArkUI'
 import { Chip } from '../components/Shared'
 import { Message } from '../model/Types'
 import { MarkdownBody } from './MarkdownBody'
 import { CopyButton, CodeBox } from './MessageText'
 import { RequestCard } from './RequestCard'
+import { ToolGroup } from './ToolGroups'
+
+/** 动画期间卡片和右侧计数共用同一次更新，避免状态错位。 */
+interface ToolPreview {
+  item: Message
+  group: ToolGroup
+}
+
+/** 先完成本帧文字替换，再单独对新标题做淡入。 */
+class PreviewFrame extends FrameCallback {
+  private readonly start: () => void
+
+  /** 只为当前工具预览安排一次回调。 */
+  constructor(start: () => void) {
+    super()
+    this.start = start
+  }
+
+  /** 布局完成后启动动画，避免旧状态和新退出码同时可见。 */
+  onIdle(_remaining: number): void {
+    this.start()
+  }
+}
 
 /** 工作区只接收主机提供的当前路径。删除记录保留旧路径，避免打开已移除的文件。 */
 interface FileChange {
@@ -15,9 +39,12 @@ interface FileChange {
 /** 单条时间线消息。表单与折叠状态由各自的消息持有，外层只负责路由和提交。 */
 @ComponentV2
 export struct MessageCard {
-  @Param @Require item: Message
+  @Param @Require source: Message
   @Param fontSizeValue: number = 16
   @Param expandedTools: boolean = false
+  // 整组显隐由会话页控制，当前命令的输出仍由本卡片独立展开。
+  @Param sourceGroup: ToolGroup | undefined = undefined
+  @Event onToggleToolGroup: (id: string) => void = () => {}
   @Param modeName: string = ''
   @Param latest: boolean = false
   @Param busy: boolean = false
@@ -39,16 +66,71 @@ export struct MessageCard {
   // 记录已经通知会话页订阅的命令，正文每次追加时不重新订阅。
   private outputId: string = ''
   private outputMode: string = ''
+  // 只追踪标题和状态，输出正文按流更新时不重播动画。
+  private lastPreview: string = ''
+  // 动画期间固定当前显示，后续更新保留在实时入参中，结束后只读取最新值。
+  @Local private preview: ToolPreview | undefined = undefined
+  @Local private previewMotion: number = 0
+
+  /** 仅播放折叠预览时固定显示内容，其余消息直接跟随主机更新。 */
+  @Computed
+  get item(): Message {
+    return this.preview?.item ?? this.source
+  }
+
+  /** 胶囊计数与显示中的工具同步。 */
+  @Computed
+  get toolGroup(): ToolGroup | undefined {
+    return this.preview?.group ?? this.sourceGroup
+  }
 
   /** 初次显示时读取全局的工具展开偏好。 */
   aboutToAppear(): void {
     this.updateExpansion()
+    this.lastPreview = this.previewKey()
   }
 
   /** 消息离开列表后停止接收这条命令的实时输出。 */
   aboutToDisappear(): void {
     clearTimeout(this.copyTimer)
+    this.preview = undefined
+    this.previewMotion = 0
     this.syncOutput(false)
+  }
+
+  /** 首条工具变成折叠组时也有前一个预览，手动展开和收起不触发切换动效。 */
+  private previewKey(): string {
+    if (this.source.role !== 'tool' || this.sourceGroup?.expanded) return ''
+    return JSON.stringify([this.source.id, this.source.title, this.source.status, this.source.exitCode,
+      this.source.changeCount, this.sourceGroup?.extra, this.sourceGroup?.failed, this.sourceGroup?.running])
+  }
+
+  /** 新的预览轻微上移并淡入，只改变当前行的绘制，不改变列表测量高度。 */
+  @Monitor('source', 'sourceGroup')
+  private animatePreview(): void {
+    if (!this.sourceGroup || this.sourceGroup.expanded) {
+      this.preview = undefined
+      this.previewMotion = 0
+      this.lastPreview = this.previewKey()
+      return
+    }
+    if (this.preview) return
+    const previous = this.lastPreview
+    this.lastPreview = this.previewKey()
+    if (!previous || !this.lastPreview || previous === this.lastPreview) return
+    const frame: ToolPreview = { item: this.source, group: this.sourceGroup }
+    this.preview = frame
+    this.previewMotion = 1
+    const ui = this.getUIContext()
+    ui.postFrameCallback(new PreviewFrame(() => {
+      if (this.preview !== frame) return
+      ui.animateTo({ duration: 280, curve: Curve.EaseOut, onFinish: () => {
+        // 展开、切换会话或离开页面后忽略旧回调。
+        if (this.preview !== frame) return
+        this.preview = undefined
+        this.animatePreview()
+      } }, () => { this.previewMotion = 0 })
+    }))
   }
 
   /** 单击消息可显示整条复制，鼠标悬停或最新回复可直接点击。 */
@@ -103,9 +185,11 @@ export struct MessageCard {
         .fontColor(Color.White).wordBreak(WordBreak.BREAK_WORD)
         .copyOption(CopyOptions.LocalDevice).textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
         .padding({ top: 8, bottom: 8, left: 13, right: 13 })
-        .backgroundColor($r('app.color.brand'))
+        .linearGradient({ angle: 135, colors: [[$r('app.color.bubbleStart'), 0], [$r('app.color.bubbleEnd'), 1]] })
+        .border({ width: 1, color: { top: $r('app.color.bubbleRim'), bottom: Color.Transparent,
+          left: Color.Transparent, right: Color.Transparent } })
         .borderRadius({ topLeft: 18, topRight: 18, bottomLeft: 18, bottomRight: 6 })
-        .shadow({ radius: 12, color: $r('app.color.glow'), offsetY: 3 })
+        .shadow({ radius: 8, color: $r('app.color.shadow'), offsetY: 3 })
         .constraintSize({ maxWidth: '86%' }).flexShrink(1)
     }.width('100%').alignItems(VerticalAlign.Center).justifyContent(FlexAlign.End)
       .onClick(() => this.revealCopy()).onHover((inside: boolean) => { this.hovering = inside })
@@ -197,6 +281,47 @@ export struct MessageCard {
     return $r('sys.symbol.wrench_and_screwdriver_fill')
   }
 
+  /** 折叠期间提示未展示的失败项，展开后每条仍显示自己的状态。 */
+  @Computed
+  get hiddenFailure(): boolean {
+    return !!this.toolGroup && !this.toolGroup.expanded && this.toolGroup.failed > 0
+  }
+
+  /** 左侧命令与右侧展开按钮共用同一套底色、细边和圆角。 */
+  @Styles
+  private toolSurface() {
+    .backgroundColor($r('app.color.matte')).border({ width: 0.7, color: $r('app.color.line') })
+    .borderRadius(this.expanded ? 15 : 12)
+  }
+
+  /** 计数和收起入口独立响应点击，隐藏的运行、失败状态仅通过图标提示。 */
+  @Builder
+  private groupButton() {
+    if (this.toolGroup && (!this.toolGroup.expanded || this.item.id === this.toolGroup.firstId ||
+      (this.toolGroup.extra >= 3 && this.item.id === this.toolGroup.lastId))) {
+      Button({ type: ButtonType.Normal }) {
+        Row({ space: 4 }) {
+          if (!this.toolGroup?.expanded && this.toolGroup?.running) {
+            LoadingProgress().width(12).height(12).color($r('app.color.blue'))
+          }
+          if (this.hiddenFailure) {
+            SymbolGlyph($r('sys.symbol.exclamationmark_circle')).fontSize(13).fontColor([$r('app.color.red')])
+          }
+          Text(this.toolGroup?.expanded ? '收起' : '+' + this.toolGroup?.extra)
+            .fontSize(Math.max(13, this.fontSizeValue - 2)).fontWeight(FontWeight.Medium).fontColor($r('app.color.text'))
+          SymbolGlyph(this.toolGroup?.expanded ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down')).fontSize(12)
+            .fontColor([$r('app.color.hint')])
+        }.constraintSize({ minHeight: 25 })
+      }.height(LayoutPolicy.wrapContent).constraintSize({ minWidth: 54 })
+        .padding({ top: 6, bottom: 6, left: 11, right: 11 })
+        .buttonStyle(ButtonStyleMode.NORMAL).toolSurface()
+        .accessibilityText(this.toolGroup.expanded ? '收起这组工具和命令' : '展开其余 ' + this.toolGroup.extra + ' 条工具和命令' +
+          (this.toolGroup.failed ? '，其中 ' + this.toolGroup.failed + ' 条失败' : '') +
+          (this.toolGroup.running ? '，仍有任务在执行' : ''))
+        .onClick(() => this.onToggleToolGroup(this.item.id))
+    }
+  }
+
   /** 标题优先显示明确的退出码或执行状态。多文件条目给出实际文件数量。 */
   @Builder
   private toolTitle() {
@@ -286,6 +411,7 @@ export struct MessageCard {
             .fontColor([$r('app.color.hint')]).padding({ top: 6, bottom: 6, left: 2, right: 2 })
         }
       }.width('100%').constraintSize({ minHeight: 25 })
+        .opacity(1 - this.previewMotion * 0.55).translate({ y: 5 * this.previewMotion })
         .accessibilityDescription(this.expanded ? '收起' : '展开')
         .onClick(() => {
           if (!this.expandable) return
@@ -295,11 +421,10 @@ export struct MessageCard {
       if (this.expanded) {
         this.details()
       }
-    }.width('100%').alignItems(HorizontalAlign.Start)
+    }.layoutWeight(1).alignItems(HorizontalAlign.Start)
       .padding({ top: this.item.role === 'thinking' ? 4 : 6, bottom: this.expanded ? 10 : this.item.role === 'thinking' ? 4 : 6,
         left: 11, right: 10 })
-      .backgroundColor($r('app.color.panel')).border({ width: 0.7, color: $r('app.color.line') })
-      .borderRadius(this.item.role === 'thinking' && !this.expanded ? 12 : 15)
+      .toolSurface()
   }
 
   /** 批准时回传原始计划，补充意见用空字符串通知会话页聚焦输入框。 */
@@ -321,7 +446,7 @@ export struct MessageCard {
         Chip({ label: '补充意见', heightValue: 38, action: () => this.onPlan('') })
       }
     }.width('100%').alignItems(HorizontalAlign.Start).padding(14)
-    .backgroundColor($r('app.color.glassStrong')).border({ width: 0.8, color: $r('app.color.blueLine') }).borderRadius(18)
+    .backgroundColor($r('app.color.matte')).border({ width: 0.8, color: $r('app.color.blueLine') }).borderRadius(18)
   }
 
   /** 系统通知和运行错误也可复制整条原文，审批和敏感输入仍由专门的表单处理。 */
@@ -356,7 +481,10 @@ export struct MessageCard {
             .accessibilityDescription('点按显示整条复制')
         }
       } else if (this.item.role === 'thinking' || this.item.role === 'tool') {
-        this.toolCard()
+        Row({ space: 8 }) {
+          this.toolCard()
+          this.groupButton()
+        }.width('100%').alignItems(VerticalAlign.Top)
       } else if (this.item.role === 'question' || this.item.role === 'approval') {
         RequestCard({
           item: this.item, busy: this.busy, fontSizeValue: this.fontSizeValue, modeName: this.modeName,

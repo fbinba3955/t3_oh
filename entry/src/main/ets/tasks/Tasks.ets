@@ -1,6 +1,6 @@
 import { Transport } from '../protocol/Transport'
 import { BackgroundSummary, Shell, ModelChoice, Project, Thread } from '../model/Types'
-import { Chip, LoadingRows } from '../components/Shared'
+import { Chip, GlassPanel, LoadingRows } from '../components/Shared'
 import {
   activities, Activities, Activity, activityLabel, deleteTask, localRunTime, newCommandId, nextRun,
   saveTask, ScheduledTask, setTaskEnabled, TaskDraft, taskRowKey, TaskSnapshot, watchTasks
@@ -541,18 +541,19 @@ export struct Tasks {
       Row({ space: 12 }) {
         Text('主机任务').layoutWeight(1).fontSize(this.wide ? 24 : 22).fontWeight(FontWeight.Bold)
           .fontColor($r('app.color.text'))
-        Row({ space: 7 }) {
-          Row().width(8).height(8).borderRadius(4)
-            .backgroundColor(this.transport ? $r('app.color.green') : $r('app.color.hint'))
-          Text(this.host || '未连接').fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.text'))
-            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: this.wide ? 260 : 116 })
-        }.padding({ left: 13, right: 13, top: 8, bottom: 8 }).borderRadius(18)
-          .backgroundColor($r('app.color.glass')).border({ width: 0.5, color: $r('app.color.line') })
-      }.width('100%').constraintSize({ maxWidth: 980 }).padding({ left: 4, right: 4 })
+        GlassPanel({ radius: 18 }) {
+          Row({ space: 7 }) {
+            Row().width(8).height(8).borderRadius(4)
+              .backgroundColor(this.transport ? $r('app.color.green') : $r('app.color.hint'))
+            Text(this.host || '未连接').fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.text'))
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: this.wide ? 260 : 116 })
+          }.padding({ left: 13, right: 13, top: 8, bottom: 8 })
+        }
+      }.width('100%').constraintSize({ maxWidth: 1200 }).padding({ left: 4, right: 4 })
       Scroll() {
-        Column({ space: 17 }) { this.taskGroups() }.width('100%').padding({ bottom: 24 })
-      }.width('100%').constraintSize({ maxWidth: 980 }).layoutWeight(1).scrollBar(BarState.Off).align(Alignment.Top)
-    }.width('100%').height('100%').backgroundColor($r('app.color.bg'))
+        Column({ space: 17 }) { this.taskGroups() }.width('100%').padding({ bottom: this.wide ? 24 : 96 })
+      }.width('100%').constraintSize({ maxWidth: 1200 }).layoutWeight(1).scrollBar(BarState.Off).align(Alignment.Top)
+    }.width('100%').height('100%')
       .padding({ left: this.wide ? 26 : 15, right: this.wide ? 26 : 15, top: this.wide ? 22 : 14 })
       .onAreaChange((_old: Area, area: Area) => { this.wide = Number(area.width) >= 740 })
       .bindSheet(this.editing, this.editor(), {
