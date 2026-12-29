@@ -1,0 +1,25 @@
+{
+  "module": {
+    "name": "entry",
+    "type": "entry",
+    "mainElement": "EntryAbility",
+    "deviceTypes": ["phone", "tablet", "2in1"],
+    "deliveryWithInstall": true,
+    "installationFree": false,
+    "pages": "$profile:main_pages",
+    "requestPermissions": [{"name":"ohos.permission.INTERNET"}],
+    "abilities": [{
+      "name": "EntryAbility",
+      "srcEntry": "./ets/EntryAbility.ets",
+      "icon": "$media:t3_icon",
+      "label": "$string:app_name",
+      "startWindowIcon": "$media:t3_icon",
+      "startWindowBackground": "$color:bg",
+      "exported": true,
+      "skills": [
+        {"entities":["entity.system.home"],"actions":["action.system.home"]},
+        {"actions":["ohos.want.action.viewData"],"entities":["entity.system.browsable"],"uris":[{"scheme":"t3code","host":"pair"}]}
+      ]
+    }]
+  }
+}

@@ -1,0 +1,562 @@
+import http from '@ohos.net.http'
+import webSocket from '@ohos.net.webSocket'
+import url from '@ohos.url'
+import util from '@ohos.util'
+import { CloudRelay, proof, RelayError } from './CloudRelay'
+
+/** 直连主机的 token 由配对获得，云主机列表的 token 始终为空。 */
+export interface Host {
+  id: string
+  label: string
+  url: string
+  token: string
+  cloud?: boolean
+  online?: boolean
+}
+
+/** 仅在连接内部持有云端签发的会话及其到期时间，不写回主机列表。 */
+interface SessionHost extends Host {
+  expiresAt?: number
+}
+
+/** 同一条连接上的普通请求与流式订阅都用 Effect RPC 的请求编号关联。 */
+interface PendingCall {
+  receive?: (data: any) => void
+  complete?: (data: any) => void
+  fail: (reason: string) => void
+  timeout?: number
+}
+
+/** 区分可以自动重连的网络错误和需要用户重新授权的永久错误。 */
+class ConnectionError extends Error {
+  constructor(message: string, readonly status: number = 0, readonly retryable: boolean = true) {
+    super(message)
+  }
+}
+
+/** 保留中继已脱敏的故障说明和重试策略。 */
+function connectionFailure(error: unknown): ConnectionError {
+  if (error instanceof ConnectionError) return error
+  if (error instanceof RelayError) return new ConnectionError(error.message, error.status, error.retryable)
+  return new ConnectionError('暂时无法连接电脑')
+}
+
+/** 从 T3 Code 直连链接、托管网页链接或者扫码应用链接提取真正的主机与一次性令牌。 */
+function pairingTarget(input: string): { base: string; code: string } {
+  let text = input.trim()
+  if (!text) throw new Error('请输入配对链接')
+  try {
+    if (/^t3(?:code|nitro)(?:-dev|-preview)?:\/\//i.test(text)) {
+      text = new url.URLParams(text.split('?')[1] || '').get('pairingUrl') || ''
+    }
+    const link = url.URL.parseURL(text)
+    const fragment = new url.URLParams(link.hash.replace(/^#/, ''))
+    const code = (fragment.get('token') || link.params.get('token') || '').trim()
+    const host = link.params.get('host')?.trim()
+    const base = host ? url.URL.parseURL(host.includes('://') ? host : 'https://' + host) : link
+    const scheme = base.protocol.toLowerCase().replace(/^ws/, 'http')
+    if (!/^https?:$/.test(scheme) || !base.hostname || base.username || base.password) {
+      throw new Error('Invalid host')
+    }
+    if (!code) throw new ConnectionError('链接缺少配对码，请从电脑端复制完整链接')
+    return { base: scheme + '//' + base.host, code }
+  } catch (error) {
+    if (error instanceof ConnectionError) throw error
+    throw new Error('配对链接格式错误，请使用电脑端生成的链接或二维码')
+  }
+}
+
+/** 将 HTTP 错误映射成可直接展示且不包含凭据、原始响应或完整地址的提示。 */
+function httpError(status: number, path: string): ConnectionError {
+  if (status === 401 || (path === '/oauth/token' && status === 400)) {
+    return new ConnectionError(path === '/oauth/token' ? '配对码无效或已过期，请重新生成' : '设备授权已失效，请重新配对', status, false)
+  }
+  if (status === 403) return new ConnectionError('当前设备没有此操作的权限', status, false)
+  if (status === 404) return new ConnectionError('主机未提供此接口，请核对地址和版本', status, false)
+  return new ConnectionError('主机请求失败（HTTP ' + status + '）', status, status >= 500 || status === 429)
+}
+
+/** v0.1.18 配对使用表单，其他读取使用 JSON；对照 HTTP 契约给编排请求附上协议版本。 */
+async function request(base: string, path: string, token = '', post = false, form?: string, cloud = false): Promise<any> {
+  if (!path.startsWith('/') || path.startsWith('//')) throw new Error('主机接口路径无效')
+  const header: Record<string, string> = { Accept: 'application/json' }
+  if (token) header.Authorization = (cloud ? 'DPoP ' : 'Bearer ') + token
+  if (cloud) header.DPoP = await proof(post ? 'POST' : 'GET', base + path, token || undefined)
+  if (path.startsWith('/api/orchestration/')) header['x-t3-orchestration-protocol'] = '2'
+  const client = http.createHttp()
+  const options: http.HttpRequestOptions = {
+    method: post ? http.RequestMethod.POST : http.RequestMethod.GET,
+    header,
+    expectDataType: http.HttpDataType.STRING,
+    usingCache: false,
+    // 不把配对表单或认证请求转交给服务端返回的第三方地址。
+    maxRedirects: 0,
+    connectTimeout: 10000,
+    readTimeout: 20000,
+    maxLimit: 32 * 1024 * 1024
+  }
+  if (form !== undefined) {
+    header['Content-Type'] = 'application/x-www-form-urlencoded'
+    options.extraData = form
+  }
+  try {
+    const response = await client.request(base + path, options)
+    const status = Number(response.responseCode)
+    if (status < 200 || status >= 300) {
+      if (cloud && (status === 401 || status === 403 || status === 400)) {
+        let reason: any
+        try {
+          reason = JSON.parse(response.result as string)
+        } catch {}
+        if (reason?.code === 'connect_approval_pending') {
+          throw new ConnectionError('请在电脑端批准当前设备', 403, true)
+        }
+        if (reason?.dpopFailureReason === 'time_window') throw new ConnectionError('请校准系统时间后重新连接', 0, false)
+        if (status === 401 || status === 400) {
+          throw new ConnectionError('主机未接受当前云端授权，请重新连接', status, false)
+        }
+      }
+      throw httpError(status, path)
+    }
+    try {
+      return JSON.parse(response.result as string)
+    } catch {
+      throw new ConnectionError('主机响应格式错误，请确认连接的是 T3 Code 服务', 0, false)
+    }
+  } catch (error) {
+    if (error instanceof ConnectionError) throw error
+    throw new ConnectionError('无法访问主机，请检查网络、服务地址和电脑端共享状态')
+  } finally {
+    client.destroy()
+  }
+}
+
+/** 直连和 T3 Connect 都声明当前设备为鸿蒙移动端。云端配对还需证明密钥的持有权。 */
+async function exchangeHost(base: string, code: string, cloud = false): Promise<any> {
+  const form = new url.URLParams({
+    grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
+    subject_token: code,
+    subject_token_type: 'urn:t3:params:oauth:token-type:environment-bootstrap',
+    requested_token_type: 'urn:ietf:params:oauth:token-type:access_token',
+    client_label: 'T3 Code · HarmonyOS',
+    client_device_type: 'mobile',
+    client_os: 'HarmonyOS'
+  })
+  return request(base, '/oauth/token', '', true, form.toString(), cloud)
+}
+
+/** 先核对环境和协议版本，防止地址被其他主机复用时误投原主机的凭据。 */
+async function describe(base: string, expectedId?: string): Promise<any> {
+  const info = await request(base, '/.well-known/t3/environment')
+  if (!info?.environmentId || (expectedId && expectedId !== info.environmentId)) {
+    throw new ConnectionError('主机身份已变化，请检查地址并重新配对', 0, false)
+  }
+  if (info.orchestrationProtocolVersion !== 2) {
+    throw new ConnectionError('电脑端协议不兼容，请使用编排协议版本 2', 0, false)
+  }
+  return info
+}
+
+/** 为 RPC 或媒体连接分别获取短期票据；老版本主机可能未区分票据用途。 */
+async function issueTicket(host: Host, use: string = 'rpc'): Promise<string> {
+  let response: any
+  try {
+    response = await request(host.url, '/api/auth/websocket-ticket/' + use, host.token, true, undefined, host.cloud)
+  } catch (error) {
+    if (!(error instanceof ConnectionError) || error.status !== 404) throw error
+    response = await request(host.url, '/api/auth/websocket-ticket', host.token, true, undefined, host.cloud)
+  }
+  if (!response?.ticket) throw new ConnectionError('主机未返回连接票据')
+  return response.ticket
+}
+
+/** 只提取服务端错误类别，避免将请求内容回显给界面。 */
+function rpcError(exit: any): string {
+  const cause = exit?.cause?.[0]
+  const category = cause?.error?._tag || cause?._tag || ''
+  if (/Authorization|Forbidden|Permission|Scope/.test(category)) return '当前配对权限不足'
+  if (category === 'Interrupt') return '请求已被中断'
+  return /^[a-zA-Z]+$/.test(category) ? '主机拒绝了请求（' + category + '）' : '主机未能完成请求'
+}
+
+/** 单台主机的连接管理。重新上线由业务层从已应用的游标重新订阅，不自动重发写操作。 */
+export class Transport {
+  private host?: SessionHost
+  private relay: CloudRelay | null = null
+  private renewal?: number
+  private socket?: webSocket.WebSocket
+  private ready = false
+  // 切换主机、手动关闭和每轮重连都会使旧的网络回调失效。
+  private generation = 0
+  private nextId = 1
+  private readonly calls = new Map<string, PendingCall>()
+  private retryTimer?: number
+  private retryCount = 0
+  private heartbeat?: number
+  private lastReceived = 0
+  private probeTime = 0
+  private cancelOpening?: () => void
+
+  /** 上层仅在收到 online 后发起业务请求。 */
+  constructor(private readonly onStatus: (state: string, reason: string) => void) {}
+
+  /** 账号切换或退出时立即释放旧的云端连接，直连不受影响。 */
+  setRelay(relay: CloudRelay | null): void {
+    if (relay !== this.relay && this.host?.cloud) this.close()
+    this.relay = relay
+  }
+
+  /** 一次性配对码只能消费一次，换取的会话交由调用方单独保存。 */
+  static async pair(input: string): Promise<Host> {
+    const target = pairingTarget(input)
+    const info = await describe(target.base)
+    const granted = await exchangeHost(target.base, target.code)
+    if (!granted?.access_token || granted.token_type !== 'Bearer') throw new Error('当前配对方式未返回直连授权')
+    return { id: info.environmentId, label: info.label || target.base, url: target.base, token: granted.access_token }
+  }
+
+  /** 切换主机先释放上一条连接，避免两个主机共享同一套订阅。 */
+  async connect(host: Host): Promise<void> {
+    this.close()
+    // 云连接第一次必须经由中继获得授权，不能信任外部传入的历史令牌。
+    this.host = host.cloud ? { ...host, token: '', expiresAt: undefined } : host
+    await this.open(this.host)
+  }
+
+  /** 中继只提供一次性凭据。复核主机身份后，才能直接向该主机申请设备绑定会话。 */
+  private async authorizeCloud(host: Host, gen: number): Promise<SessionHost> {
+    if (!this.relay) throw new ConnectionError('请先登录 T3 Connect', 401, false)
+    const bootstrap = await this.relay.bootstrap(host.id)
+    if (gen !== this.generation) throw new ConnectionError('连接已切换')
+    await describe(bootstrap.base, host.id)
+    if (gen !== this.generation) throw new ConnectionError('连接已切换')
+    let access: any
+    try {
+      access = await exchangeHost(bootstrap.base, bootstrap.credential, true)
+    } catch (error) {
+      if (error instanceof ConnectionError && error.status === 403 && error.retryable) {
+        throw new ConnectionError(error.message + '，核对码 ' + bootstrap.verificationCode, 403, true)
+      }
+      throw error
+    }
+    if (!access?.access_token || access.token_type !== 'DPoP' || !(access.expires_in > 0)) {
+      throw new ConnectionError('主机未返回绑定当前设备的授权', 0, false)
+    }
+    return { ...host, url: bootstrap.base, token: access.access_token, expiresAt: Date.now() + access.expires_in * 1000 }
+  }
+
+  /** 在到期前重新向中继申请会话，网络暂时不可用时保留仍有效的连接。 */
+  private scheduleRenewal(host: SessionHost, gen: number, retry = false): void {
+    if (!host.cloud || !host.expiresAt) return
+    const remaining = host.expiresAt - Date.now()
+    const delay = retry ? 10000 : Math.max(5000, remaining - 60000)
+    this.renewal = setTimeout(async () => {
+      if (gen !== this.generation) return
+      try {
+        const updated = await this.authorizeCloud(host, gen)
+        if (gen !== this.generation) return
+        if (updated.url !== host.url) {
+          this.disconnect(new ConnectionError('主机隧道地址已更新，正在重新连接'))
+          return
+        }
+        this.host = updated
+        this.scheduleRenewal(updated, gen)
+      } catch (error) {
+        if (gen !== this.generation) return
+        const failure = connectionFailure(error)
+        if (failure.retryable && host.expiresAt && Date.now() + 10000 < host.expiresAt) {
+          this.scheduleRenewal(host, gen, true)
+        } else this.disconnect(failure)
+      }
+    }, delay)
+  }
+
+  /** 短暂掉线时优先复用本次登录有效的云端授权，仍需校验主机并申请新的连接票据。 */
+  private async open(target: SessionHost): Promise<void> {
+    const gen = ++this.generation
+    const reuse = target.cloud && (target.expiresAt ?? 0) > Date.now() + 60000
+    this.onStatus('connecting', this.retryCount ? '正在重新连接' : '正在连接')
+    try {
+      const host = target.cloud && !reuse ? await this.authorizeCloud(target, gen) : target
+      if (!host.cloud || reuse) await describe(host.url, host.id)
+      if (gen !== this.generation) return
+      this.host = host
+      const session = await request(host.url, '/api/auth/session', host.token, false, undefined, host.cloud)
+      if (gen !== this.generation) return
+      if (!session?.authenticated) {
+        if (host.cloud) throw new ConnectionError('主机未确认当前云端授权', 401, false)
+        throw httpError(401, '/api/auth/session')
+      }
+      const ticket = await issueTicket(host)
+      if (gen !== this.generation) return
+      let endpoint = host.url.replace(/^http/, 'ws') + '/ws?orchestrationProtocol=2&ackWindow=1&frameParts=1&wsTicket=' + encodeURIComponent(ticket)
+      if (host.cloud) {
+        // RPC 升级请求的授权对象是短期票据，服务端校验的是 HTTPS GET /ws。
+        endpoint += '&dpop=' + encodeURIComponent(await proof('GET', host.url + '/ws', ticket))
+        if (gen !== this.generation) return
+      }
+      await this.openSocket(endpoint, gen)
+      if (gen === this.generation) this.scheduleRenewal(host, gen)
+    } catch (error) {
+      if (gen !== this.generation) return
+      const failure = connectionFailure(error)
+      if (reuse && (failure.status === 401 || failure.status === 404 || failure.retryable)) {
+        // 隧道地址或会话发生变化时只从官方中继获取新地址与授权。
+        this.host = { ...target, token: '', expiresAt: undefined }
+        this.disconnect(new ConnectionError('正在重新获取 T3 Connect 连接'))
+        return
+      }
+      this.disconnect(failure)
+      throw failure
+    }
+  }
+
+  /** 等待真正的握手成功事件；connect 返回 true 仅代表系统接受了连接请求。 */
+  private openSocket(endpoint: string, gen: number): Promise<void> {
+    const socket = webSocket.createWebSocket()
+    this.socket = socket
+    // 主机将大消息拆成以记录分隔符为前缀的多个 WebSocket 文本帧。
+    const pieces: string[] = []
+    const decoder = util.TextDecoder.create('utf-8')
+    return new Promise<void>((resolve, reject) => {
+      let opened = false
+      const timeout = setTimeout(() => fail('连接电脑超时'), 15000)
+      this.cancelOpening = () => {
+        clearTimeout(timeout)
+        reject(new ConnectionError('连接已关闭'))
+      }
+      /** 握手前由 open 处理异常，握手后才由套接字事件启动新一轮重连。 */
+      const fail = (reason: string) => {
+        if (gen !== this.generation) return
+        clearTimeout(timeout)
+        if (opened) this.disconnect(new ConnectionError(reason))
+        else reject(new ConnectionError(reason))
+      }
+      socket.on('open', error => {
+        if (gen !== this.generation || opened) return
+        if (error) return fail('连接握手失败')
+        clearTimeout(timeout)
+        this.cancelOpening = undefined
+        opened = true
+        this.ready = true
+        this.startHeartbeat()
+        resolve()
+        this.onStatus('online', '')
+      })
+      socket.on('message', (error, data) => {
+        if (gen !== this.generation) return
+        if (error) return fail('接收消息失败')
+        this.lastReceived = Date.now()
+        this.probeTime = 0
+        const frame = typeof data === 'string' ? data : decoder.decodeToString(new Uint8Array(data))
+        if (frame.startsWith('\u001e')) {
+          pieces.push(frame.slice(1))
+          return
+        }
+        pieces.push(frame)
+        let message: any
+        try {
+          message = JSON.parse(pieces.join(''))
+        } catch {
+          fail('主机返回了无法解析的消息')
+          return
+        }
+        pieces.length = 0
+        if (Array.isArray(message)) message.forEach(item => this.receive(item))
+        else this.receive(message)
+      })
+      socket.on('error', () => fail('暂时无法连接电脑'))
+      socket.on('close', () => fail('电脑连接已断开'))
+      socket.connect(endpoint).then(started => {
+        if (!started) fail('启动连接失败')
+      }).catch(() => fail('启动连接失败'))
+    })
+  }
+
+  /** 仅在持续空闲时探测，避免应用从后台恢复时因定时器延迟而直接判定掉线。 */
+  private startHeartbeat(): void {
+    this.lastReceived = Date.now()
+    this.probeTime = 0
+    this.heartbeat = setInterval(() => {
+      const now = Date.now()
+      if (this.probeTime && now - this.probeTime > 15000) {
+        this.disconnect(new ConnectionError('主机响应超时'))
+      } else if (!this.probeTime && now - this.lastReceived >= 15000) {
+        this.probeTime = now
+        this.send({ _tag: 'Ping' })
+      }
+    }, 5000)
+  }
+
+  /** 释放当前会话并采用有上限的指数退避，授权失效时停止重试。 */
+  private disconnect(error: ConnectionError): void {
+    const host = this.host
+    this.release(error.message)
+    const gen = this.generation
+    const notice = host && error.retryable ? error.message + '，将自动重连' : error.message
+    this.onStatus(error.status === 401 ? 'expired' : 'offline', notice)
+    if (!host || !error.retryable || gen !== this.generation) return
+    const delay = Math.min(30000, 1000 * Math.pow(2, this.retryCount++))
+    this.retryTimer = setTimeout(() => {
+      if (gen !== this.generation) return
+      this.retryTimer = undefined
+      this.open(host).catch(() => {})
+    }, delay)
+  }
+
+  /** 首次列表加载成功或已有列表恢复订阅后再清零，避免反复握手成功却每秒重试快照。 */
+  shellReady(): void {
+    if (this.ready) this.retryCount = 0
+  }
+
+  /** 只有暂时性故障才安排重连，恢复前台不应重新连接已被主机拒绝的设备。 */
+  get retryPending(): boolean {
+    return this.retryTimer !== undefined
+  }
+
+  /** 关闭主机时取消重试、清理待请求和定时器。 */
+  close(): void {
+    this.host = undefined
+    this.retryCount = 0
+    this.release('连接已关闭')
+  }
+
+  /** 旧连接的数据不再投递，普通调用明确失败；流订阅由上层根据连接状态统一重建。 */
+  private release(reason: string): void {
+    this.generation++
+    this.ready = false
+    clearTimeout(this.retryTimer)
+    this.retryTimer = undefined
+    clearTimeout(this.renewal)
+    clearInterval(this.heartbeat)
+    this.cancelOpening?.()
+    this.cancelOpening = undefined
+    const old = this.socket
+    this.socket = undefined
+    if (old) old.close().catch(() => {})
+    this.calls.forEach(call => {
+      clearTimeout(call.timeout)
+      if (!call.receive) call.fail(reason)
+    })
+    this.calls.clear()
+  }
+
+  /** 只有首次列表快照是建立订阅的前提，普通分页和详情失败不影响整条连接。 */
+  async get(path: string, initialShell = false): Promise<any> {
+    const host = this.host
+    if (!host || !this.ready) throw new Error('主机尚未连接')
+    const gen = this.generation
+    try {
+      const data = await request(host.url, path, host.token, false, undefined, host.cloud)
+      if (gen !== this.generation) throw new Error('连接已切换')
+      return data
+    } catch (error) {
+      if (gen === this.generation && host === this.host && error instanceof ConnectionError) {
+        if (initialShell) {
+          // 只恢复网络中断、限流与临时服务错误，授权、格式及协议问题留给用户处理。
+          const retryable = error.status === 408 || (error.retryable && error.status !== 501 && error.status !== 505)
+          this.disconnect(new ConnectionError(error.message, error.status, retryable))
+        } else if (error.status === 401) {
+          this.disconnect(host.cloud ? new ConnectionError('正在重新验证 T3 Connect 授权') : error)
+        }
+      }
+      throw error
+    }
+  }
+
+  /** 签名资源和上传路径由主机签发，仅允许在该主机的资源服务下使用。 */
+  assetUrl(relativeUrl: string): string {
+    if (!this.ready || !this.host) throw new Error('主机尚未连接')
+    if (!/^\/api\/(assets|attachments\/upload)\//.test(relativeUrl)) throw new Error('附件地址无效')
+    return this.host.url + relativeUrl
+  }
+
+  /** 同一主机的预览独立申请 media 票据，不能将 RPC 票据用于预览。 */
+  async mediaSocket(path: string): Promise<string> {
+    const host = this.host
+    const gen = this.generation
+    if (!host || !this.ready) throw new Error('主机尚未连接')
+    if (!path.startsWith('/api/')) throw new Error('预览路径无效')
+    const ticket = await issueTicket(host, 'media')
+    if (gen !== this.generation) throw new Error('连接已切换')
+    return host.url.replace(/^http/, 'ws') + path + (path.includes('?') ? '&' : '?') + 'wsTicket=' + encodeURIComponent(ticket)
+  }
+
+  /** 发出单次 RPC。无法确认执行结果时只向上层报告，不重发命令。 */
+  rpc(method: string, payload: any): Promise<any> {
+    return new Promise((resolve, reject) => {
+      this.dispatch(method, payload, { complete: resolve, fail: reason => reject(new Error(reason)) })
+    })
+  }
+
+  /** 订阅只在当前连接内有效，返回的取消函数可重复执行。 */
+  subscribe(method: string, payload: any, onData: (data: any) => void, onError: (reason: string) => void): () => void {
+    const id = this.dispatch(method, payload, { receive: onData, fail: onError })
+    return () => {
+      if (this.calls.delete(id)) this.send({ _tag: 'Interrupt', requestId: id })
+    }
+  }
+
+  /** 以唯一请求标识分发 Effect RPC，流式订阅没有固定总时长。 */
+  private dispatch(method: string, payload: any, call: PendingCall): string {
+    const id = String(this.nextId++)
+    if (!this.ready) {
+      call.fail('主机尚未连接')
+      return id
+    }
+    this.calls.set(id, call)
+    if (call.complete) {
+      call.timeout = setTimeout(() => {
+        if (!this.calls.delete(id)) return
+        this.send({ _tag: 'Interrupt', requestId: id })
+        call.fail('请求超时，执行结果待确认')
+      }, 30000)
+    }
+    this.send({ _tag: 'Request', id, tag: method, payload, headers: [] })
+    return id
+  }
+
+  /** 套接字写失败后放弃整条连接，以免遗漏消息确认却继续等待服务端数据。 */
+  private send(frame: object): void {
+    const socket = this.socket
+    if (!this.ready || !socket) return
+    const failure = () => {
+      if (this.socket === socket) this.disconnect(new ConnectionError('网络发送失败'))
+    }
+    socket.send(JSON.stringify(frame)).then(sent => {
+      if (!sent) failure()
+    }).catch(failure)
+  }
+
+  /** 按请求分发结果；流分块只确认一次，避免后续消息因为背压而停发。 */
+  private receive(frame: any): void {
+    if (frame?._tag === 'Pong') return
+    if (frame?._tag === 'Ping') return this.send({ _tag: 'Pong' })
+    if (frame?._tag === 'Defect' || frame?._tag === 'ClientProtocolError') {
+      this.disconnect(new ConnectionError('主机通信协议错误'))
+      return
+    }
+    const id = String(frame?.requestId)
+    const call = this.calls.get(id)
+    if (!call) return
+    if (frame._tag === 'Chunk') {
+      try {
+        for (const value of frame.values) {
+          if (!this.calls.has(id)) return
+          call.receive?.(value)
+        }
+        this.send({ _tag: 'Ack', requestId: id })
+      } catch {
+        this.calls.delete(id)
+        this.send({ _tag: 'Interrupt', requestId: id })
+        call.fail('解析订阅数据失败')
+      }
+    } else if (frame._tag === 'Exit') {
+      this.calls.delete(id)
+      clearTimeout(call.timeout)
+      if (frame.exit?._tag !== 'Success') call.fail(rpcError(frame.exit))
+      else if (call.complete) call.complete(frame.exit.value)
+      else call.fail('主机已结束订阅')
+    }
+  }
+}

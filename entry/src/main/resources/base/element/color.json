@@ -1,0 +1,168 @@
+{
+  "color": [
+    {
+      "name": "bg",
+      "value": "#F3F4F6"
+    },
+    {
+      "name": "panel",
+      "value": "#FFFFFFFF"
+    },
+    {
+      "name": "surface",
+      "value": "#EBEFF4"
+    },
+    {
+      "name": "text",
+      "value": "#0B1220"
+    },
+    {
+      "name": "muted",
+      "value": "#3A4756"
+    },
+    {
+      "name": "hint",
+      "value": "#606C7F"
+    },
+    {
+      "name": "line",
+      "value": "#170F172A"
+    },
+    {
+      "name": "blue",
+      "value": "#0A59F7"
+    },
+    {
+      "name": "tint",
+      "value": "#1A0A59F7"
+    },
+    {
+      "name": "green",
+      "value": "#047857"
+    },
+    {
+      "name": "red",
+      "value": "#C72E2E"
+    },
+    {
+      "name": "orange",
+      "value": "#B4590D"
+    },
+    {
+      "name": "code",
+      "value": "#F8FAFC"
+    },
+    {
+      "name": "glass",
+      "value": "#C2FFFFFF"
+    },
+    {
+      "name": "brand",
+      "value": "#0A59F7"
+    },
+    {
+      "name": "success",
+      "value": "#E7F6EF"
+    },
+    {
+      "name": "warning",
+      "value": "#FFF7E6"
+    },
+    {
+      "name": "glassStrong",
+      "value": "#E6FFFFFF"
+    },
+    {
+      "name": "tile",
+      "value": "#0D0F172A"
+    },
+    {
+      "name": "iconBg",
+      "value": "#160F172A"
+    },
+    {
+      "name": "info",
+      "value": "#0277AB"
+    },
+    {
+      "name": "infoBg",
+      "value": "#E6F6FE"
+    },
+    {
+      "name": "violet",
+      "value": "#7C3AED"
+    },
+    {
+      "name": "violetBg",
+      "value": "#1A7C3AED"
+    },
+    {
+      "name": "dangerBg",
+      "value": "#FDECEC"
+    },
+    {
+      "name": "pillLine",
+      "value": "#CFD6E1"
+    },
+    {
+      "name": "blueLine",
+      "value": "#470A59F7"
+    },
+    {
+      "name": "greenLine",
+      "value": "#47059669"
+    },
+    {
+      "name": "orangeLine",
+      "value": "#4DD97706"
+    },
+    {
+      "name": "redLine",
+      "value": "#47DC2626"
+    },
+    {
+      "name": "activeBg",
+      "value": "#140F172A"
+    },
+    {
+      "name": "activeLine",
+      "value": "#260F172A"
+    },
+    {
+      "name": "seg",
+      "value": "#140F172A"
+    },
+    {
+      "name": "segActive",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "segText",
+      "value": "#14161A"
+    },
+    {
+      "name": "glow",
+      "value": "#235494FF"
+    },
+    {
+      "name": "shadow",
+      "value": "#190F172A"
+    },
+    {
+      "name": "elev",
+      "value": "#EEF1F6"
+    },
+    {
+      "name": "chip",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "dock",
+      "value": "#DCFFFFFF"
+    },
+    {
+      "name": "dockLine",
+      "value": "#1E0F172A"
+    }
+  ]
+}

@@ -1,0 +1,37 @@
+.idea/
+.hvigor/
+**/build/
+**/oh_modules/
+**/.preview/
+**/.cxx/
+.DS_Store
+
+# 本机签名材料、配置和凭据
+.sign/
+.env
+.env.*
+!.env.example
+local.properties
+*.local.properties
+*.keystore
+*.jks
+*.p12
+*.p7b
+*.pfx
+*.key
+*.pem
+*.cer
+*.crt
+*.csr
+*.profile
+*.mobileprovision
+.ohpmrc
+.npmrc
+
+# 本机安装包、日志和可能包含真实会话信息的验证资料
+*.hap
+*.app
+*.hsp
+*.log
+/实施与验证记录.md
+/验证截图/
