@@ -124,6 +124,8 @@ export class Client {
   // 会话页的铃铛独立于常规分组、排序和通知偏好，所有主机共用本机选择。
   @Trace latestFirst: boolean = false
   @Trace expandedTools: boolean = false
+  // 只控制本机是否接收下一句建议，不改电脑上其他客户端的偏好。
+  @Trace promptSuggestions: boolean = false
   @Trace font: number = 16
   @Trace theme: number = -1
   @Trace flags: boolean[] = [false,false,false,false]
@@ -272,6 +274,7 @@ export class Client {
     this.showUsage = this.store.get('showUsage', '1') === '1'
     this.showTasks = this.store.get('showTasks') === '1'
     this.expandedTools = this.store.get('tools') === 'open'
+    this.promptSuggestions = this.store.get('promptSuggestions') === '1'
     this.flags = JSON.parse(this.store.get('flags', '[false,false,false,false]')) as boolean[]
     this.theme = Number(this.store.get('theme', '-1'))
     this.applyTheme(this.theme)

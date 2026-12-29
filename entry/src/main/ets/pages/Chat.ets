@@ -1,13 +1,35 @@
 import { common } from '@kit.AbilityKit'
+import { vibrator } from '@kit.SensorServiceKit'
 import { LengthMetrics } from '@kit.ArkUI'
 import { Client, copyChoice, modeLabel, ReadingPosition } from '../model/Client'
-import { Message, Thread } from '../model/Types'
+import { Message, PromptSuggestion, Thread } from '../model/Types'
 import { Chip, GlassPanel, HeaderFade, IconBtn, LoadingRows, LuminousTitle } from '../components/Shared'
 import { MessageCard } from '../messages/MessageCard'
 import { groupTools, TimelineRows } from '../messages/ToolGroups'
 import { Attachments } from '../attachments/Attachments'
 import { chooseAttachments, ChatAttachment } from '../attachments/Upload'
 import { McpSignIn } from '../attachments/McpSignIn'
+
+/** 仅在显示建议时接管长按，单击和普通编辑状态的选词粘贴交给系统。 */
+class SuggestionGesture implements GestureModifier {
+  private readonly offer: PromptSuggestion | null
+  private readonly accept: (offer: PromptSuggestion) => void
+
+  /** 保存按下时的建议，等待期间切换会话或更新建议时不误填。 */
+  constructor(offer: PromptSuggestion | null, accept: (offer: PromptSuggestion) => void) {
+    this.offer = offer
+    this.accept = accept
+  }
+
+  /** 只移除本手势，保留输入框的原生行为。 */
+  applyGesture(event: UIGestureEvent): void {
+    event.removeGestureByTag('fillSuggestion')
+    const offer = this.offer
+    if (!offer) return
+    event.addGesture(new LongPressGestureHandler({ duration: 500, repeat: false })
+      .tag('fillSuggestion').onAction(() => this.accept(offer)), GesturePriority.PRIORITY)
+  }
+}
 
 /** 会话详情在折叠屏和大屏中直接嵌入中间一列。 */
 @ComponentV2
@@ -39,6 +61,9 @@ export struct Chat {
   @Local private shortPage: boolean = false
   // 会话切换复用输入框时，结束上一条会话的编辑状态，仍保留其草稿。
   @Local private editing: boolean = false
+  // 接受前仅保留在当前聊天页，不写入草稿和会话缓存。
+  @Local private suggestion: PromptSuggestion | null = null
+  private cancelSuggestion?: () => void
   private editor: TextAreaController = new TextAreaController()
   private scroller: Scroller = new Scroller()
   private firstVisible: number = 0
@@ -205,11 +230,15 @@ export struct Chat {
 
   /** 切回聊天页时可能已经有首屏数据。 */
   aboutToAppear(): void {
+    this.watchSuggestion()
     this.updateScroll()
   }
 
   /** 避免异步滚动作用于已退出的页面。 */
   aboutToDisappear(): void {
+    this.cancelSuggestion?.()
+    this.cancelSuggestion = undefined
+    this.suggestion = null
     this.cancelScroll()
     this.readingKey = ''
   }
@@ -821,24 +850,88 @@ export struct Chat {
       .border({ width: 0.65, color: $r('app.color.blueLine') })
   }
 
-  /** 编辑区右上角始终可切换权限，短用量点击后查看主机提供的完整计数。 */
+  /** 仅订阅已同步的前台会话，主机未开启建议时保持普通输入。 */
+  @Computed
+  get suggestionEpoch(): number {
+    return this.vm.promptSuggestions && this.vm.foreground && this.vm.canInteract && this.vm.threadId &&
+      this.vm.detail.id === this.vm.threadId ? this.vm.shell.suggestionEpoch ?? 0 : 0
+  }
+
+  /** 换线、切换会话和关闭开关时取消旧订阅，不随流式消息或每次键入重订。 */
+  @Monitor('suggestionEpoch', 'vm.threadId', 'vm.transport')
+  private watchSuggestion(): void {
+    this.cancelSuggestion?.()
+    this.cancelSuggestion = undefined
+    this.suggestion = null
+    if (!this.suggestionEpoch) return
+    this.cancelSuggestion = this.vm.session?.subscribeSuggestion(this.vm.threadId, (offer: PromptSuggestion | null) => {
+      this.suggestion = offer
+    })
+  }
+
+  /** 空格也属于正常输入，只有完全空白且无附件的编辑框可接受建议。 */
+  @Computed
+  get offered(): PromptSuggestion | null {
+    const offer = this.suggestion
+    if (!offer || !this.suggestionEpoch || this.vm.draft.length || this.vm.attachments !== '[]' ||
+      this.vm.draftLocked || this.vm.sending || this.vm.responding || this.uploading || this.commands ||
+      this.vm.detail.queue.length || this.vm.detail.compacting || this.vm.active()?.status !== 'idle') return null
+    return this.vm.session?.canSuggest(this.vm.threadId, offer.runId) ? offer : null
+  }
+
+  /** 长按和右键只填入草稿，等编辑器收到新文本再移动光标。 */
+  private fillSuggestion(offer: PromptSuggestion): void {
+    const id = this.vm.threadId
+    if (offer !== this.offered || !this.vm.session?.canSuggest(id, offer.runId)) return
+    this.vm.setDraft(offer.text)
+    this.getUIContext().getFocusController().requestFocus('composer')
+    setTimeout(() => {
+      if (this.vm.threadId === id && this.vm.draft === offer.text) this.editor.caretPosition(offer.text.length)
+    }, 0)
+    try {
+      vibrator.startVibration({ type: 'time', duration: 35 }, { usage: 'touch' }).catch(() => {})
+    } catch {
+      // 无振动能力的设备仍可正常编辑。
+    }
+  }
+
+  /** 编辑区右侧保留权限和用量入口，建议文字只负责展示，点击直接落到输入框。 */
   @Builder
   private inputArea() {
     Row({ space: 7 }) {
-      TextArea({ text: this.vm.draft, controller: this.editor,
-        placeholder: this.running ? '输入补充指令…' : this.paneWidth < 370 ? '发送消息…' :
-          this.paneWidth < 490 ? '发送消息、@ 文件或 / 命令' : '发送消息，@ 引用文件，/ 快捷命令' })
-        .id('composer').fontSize(15).fontColor($r('app.color.text')).placeholderColor($r('app.color.hint'))
-        .backgroundColor(Color.Transparent).padding({ left: 3, right: 0, top: 3, bottom: 4 }).layoutWeight(1)
-        .constraintSize({ minHeight: this.shortPage ? 32 : 38, maxHeight: this.shortPage ? 68 : 126 })
-        .enableKeyboardOnFocus(!this.vm.opening).onEditChange((active: boolean) => { this.editing = active })
-        .enabled(!this.vm.draftLocked)
-        .onChange((text: string) => {
-          if (this.vm.draftLocked) return
-          this.vm.setDraft(text)
-          this.commands = text === '/'
-          if (text.endsWith('@') && this.vm.cwd()) this.vm.overlay = 'files'
-        })
+      Stack({ alignContent: Alignment.TopStart }) {
+        if (this.offered) {
+          Column({ space: 3 }) {
+            Text(this.offered.text).fontSize(15).fontColor($r('app.color.hint')).maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+            Text('长按填入').fontSize(11).fontColor($r('app.color.muted')).maxLines(1)
+              .padding({ left: 6, right: 6, top: 2, bottom: 2 }).borderRadius(8).backgroundColor($r('app.color.tile'))
+          }.alignItems(HorizontalAlign.Start).padding({ left: 4, top: 3 }).width('100%').hitTestBehavior(HitTestMode.None)
+        }
+        TextArea({ text: this.vm.draft, controller: this.editor,
+          placeholder: this.offered ? '' : this.running ? '输入补充指令…' : this.paneWidth < 370 ? '发送消息…' :
+            this.paneWidth < 490 ? '发送消息、@ 文件或 / 命令' : '发送消息，@ 引用文件，/ 快捷命令' })
+          .id('composer').fontSize(15).fontColor($r('app.color.text')).placeholderColor($r('app.color.hint'))
+          .backgroundColor(Color.Transparent).padding({ left: 3, right: 0, top: 3, bottom: 4 }).width('100%')
+          // 让原生输入框覆盖换行后的提示，长按文字和提示都能填入。
+          .height(this.offered ? LayoutPolicy.matchParent : undefined)
+          .constraintSize({ minHeight: this.shortPage ? 32 : 38, maxHeight: this.shortPage ? 68 : 126 })
+          .enableKeyboardOnFocus(!this.vm.opening).onEditChange((active: boolean) => { this.editing = active })
+          .enabled(!this.vm.draftLocked)
+          .onChange((text: string) => {
+            if (this.vm.draftLocked) return
+            this.vm.setDraft(text)
+            this.commands = text === '/'
+            if (text.endsWith('@') && this.vm.cwd()) this.vm.overlay = 'files'
+          })
+          .gestureModifier(new SuggestionGesture(this.offered, (offer: PromptSuggestion) => this.fillSuggestion(offer)))
+          .onMouse((event: MouseEvent) => {
+            if (event.button === MouseButton.Right && event.action === MouseAction.Press && this.offered) {
+              event.stopPropagation()
+              this.fillSuggestion(this.offered)
+            }
+          })
+      }.layoutWeight(1).height(this.offered ? LayoutPolicy.wrapContent : undefined)
       Row({ space: 8 }) {
         Row({ space: 4 }) {
           SymbolGlyph($r('sys.symbol.person_shield')).fontSize(13)

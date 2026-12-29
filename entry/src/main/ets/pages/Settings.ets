@@ -297,6 +297,14 @@ export struct Settings {
         this.vm.expandedTools = on
         this.vm.store.put('tools', on ? 'open' : 'closed')
       })
+      this.line()
+      this.switchLine($r('sys.symbol.message'), '下一句建议', () => this.vm.promptSuggestions, (on: boolean) => {
+        this.vm.promptSuggestions = on
+        this.vm.store.put('promptSuggestions', on ? '1' : '0')
+      })
+      Text('主机提供建议时，在空输入框内显示。长按或右键填入，单击正常输入。')
+        .fontSize(12).lineHeight(18).fontColor($r('app.color.muted')).width('100%')
+        .padding({ left: 43, right: 6, bottom: 12 })
     }.panel()
     GroupLabel({ title: '底栏显示', note: '会话和设置始终显示' })
     Column() {

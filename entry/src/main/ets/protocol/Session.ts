@@ -1,6 +1,6 @@
 import util from '@ohos.util'
 import type { Transport } from './Transport'
-import type { Detail, FolderListing, Project, Selection, SendIds, Shell } from '../model/Types'
+import type { Detail, FolderListing, Project, PromptSuggestion, Selection, SendIds, Shell } from '../model/Types'
 import { SessionModels } from './SessionModels'
 import { SessionTimeline } from './SessionTimeline'
 import { SessionOutput } from './SessionOutput'
@@ -37,6 +37,9 @@ export class Session {
   private shellReady = false
   private cancelShell?: () => void
   private cancelThread?: () => void
+  // 旧主机未声明该能力时不发起订阅。发送成功到新轮次到达之间也不能重用旧建议。
+  private promptSuggestionsEnabled = false
+  private sentOverRun = ''
   private timeline?: SessionTimeline
   private loadingOlder?: SessionTimeline
   private shellTimer?: number
@@ -90,7 +93,8 @@ export class Session {
       if (!project.scratch && (!this.scratchRoot || project.cwd !== this.scratchRoot)) return project
       return { ...project, name: '无项目', scratch: true }
     })
-    this.onShell({ projects, threads, models: this.models.choices })
+    this.onShell({ projects, threads, models: this.models.choices,
+      suggestionEpoch: this.promptSuggestionsEnabled ? this.epoch : undefined })
   }
 
   /** 合并连续的流式文本，同时检查当前阅读对象，避免跳转后刷到另一条会话。 */
@@ -111,6 +115,7 @@ export class Session {
   /** 直连或恢复网络后启动，已取得的快照只从自己的事件游标接续。 */
   async start(): Promise<void> {
     const epoch = ++this.epoch
+    this.promptSuggestionsEnabled = false
     this.cancelShell?.()
     this.cancelThread?.()
     this.releaseOutputs(false)
@@ -118,6 +123,7 @@ export class Session {
     const config = this.transport.rpc('server.getConfig', {}).then(value => {
       if (epoch !== this.epoch) return
       this.scratchRoot = value.scratchWorkspaceRoot ?? ''
+      this.promptSuggestionsEnabled = value.settings?.promptSuggestionsEnabled === true
       if (Array.isArray(value.directEndpoints)) this.onRoutes(value.directEndpoints)
       this.models.update(value)
       if (this.shellReady) this.refreshShell()
@@ -287,6 +293,27 @@ export class Session {
     })
   }
 
+  /** 建议独立于消息流，主机撤回、断线或不支持时静默恢复普通输入框。 */
+  subscribeSuggestion(threadId: string, receive: (offer: PromptSuggestion | null) => void): () => void {
+    const epoch = this.epoch
+    const view = this.timeline
+    if (!this.promptSuggestionsEnabled || !view?.ready || view.id !== threadId) return () => {}
+    const update = (value: unknown) => {
+      if (this.epoch !== epoch || this.timeline !== view) return
+      const offer = value as PromptSuggestion | null
+      receive(typeof offer?.runId === 'string' && typeof offer.text === 'string' && offer.text.trim() ?
+        { runId: offer.runId, text: offer.text } : null)
+    }
+    return this.transport.subscribe('orchestration.subscribePromptSuggestion', { threadId }, update, () => update(null))
+  }
+
+  /** 展示和填入前都核对实时主机记录，避免两条订阅乱序时套用旧建议。 */
+  canSuggest(threadId: string, runId: string): boolean {
+    const row = this.threads.get(threadId)
+    return this.promptSuggestionsEnabled && !!runId && runId !== this.sentOverRun && row?.latestRunId === runId &&
+      !row.activeRunId && !row.pendingRuntimeRequest && this.timeline?.id === threadId && this.timeline.canSuggest(runId)
+  }
+
   /** 关闭当前会话的输出流，重连时只恢复原来展开的命令卡。 */
   private releaseOutputs(clear: boolean): void {
     for (const cancel of this.commandStreams.values()) cancel()
@@ -405,6 +432,7 @@ export class Session {
       ...(planId ? { sourcePlanRef: { threadId, planId } } : {}),
       ...(queue ? { explicitQueue: true } : {})
     }, ids?.commandId)
+    this.sentOverRun = row.latestRunId ?? ''
     return threadId
   }
 

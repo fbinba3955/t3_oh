@@ -713,6 +713,17 @@ export class SessionTimeline {
     return true
   }
 
+  /** 详情事件可能先于列表到达，新一轮开始后不再接受上一轮的建议。 */
+  canSuggest(runId: string): boolean {
+    const source = this.runs.get(runId)
+    if (source?.status !== 'completed') return false
+    for (const run of this.runs.values()) {
+      if (run.ordinal > source.ordinal && run.status !== 'rolled_back' &&
+        !(run.status === 'cancelled' && run.startedAt === null)) return false
+    }
+    return true
+  }
+
   /** 以服务端队列为准，已排队的文字不在会话中再显示一次。 */
   detail(): Detail {
     const messages: Message[] = []

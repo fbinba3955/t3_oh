@@ -649,7 +649,27 @@ export struct Threads {
     }
   }
 
-  /** 侧栏按实际可用宽度收起连接方式，保留完整的主机快选入口。 */
+  /** 先给状态点、线路和下拉箭头留位，只有长主机名可以省略。 */
+  @Computed
+  get titleRoute(): string {
+    const host = this.vm.current
+    if (!host || this.vm.status !== 'online' || this.hostWidth < 156) return ''
+    return this.hostWidth < 180 && host.cloud && !host.directKind ? '中继' : routeLabel(host)
+  }
+
+  /** 胶囊内边距、状态点、箭头和两处间距共 52 vp，线路另留一处间距。 */
+  @Computed
+  get hostNameWidth(): number {
+    const route = this.titleRoute
+    const ui = this.getUIContext()
+    const routeWidth = route ? Math.ceil(ui.px2vp(ui.getMeasureUtils().measureText({
+      textContent: route, fontSize: 11
+    }))) + 6 : 0
+    // 较长的胶囊与右侧铃铛再留 8 vp 空隙。
+    return Math.max(18, this.hostWidth - 52 - routeWidth - 8)
+  }
+
+  /** 线路和完整的主机名始终可从快选菜单查看。 */
   @Builder
   private hostContent() {
     Row({ space: 6 }) {
@@ -658,10 +678,9 @@ export struct Threads {
         .shadow({ radius: 5, color: this.vm.status === 'online' ? $r('app.color.green') : $r('app.color.orange') })
       Text(this.vm.current?.label ?? '连接主机').fontSize(this.vm.width < 600 ? 17 : 15)
         .fontWeight(FontWeight.Bold).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        .fontColor($r('app.color.text')).constraintSize({ maxWidth: Math.max(18, this.hostWidth - 56) }).flexShrink(1)
-      if (this.vm.current && this.vm.status === 'online') {
-        Text(this.hostWidth < 180 && this.vm.current.cloud && !this.vm.current.directKind ? '中继' : routeLabel(this.vm.current))
-          .fontSize(11).fontColor($r('app.color.muted')).maxLines(1)
+        .fontColor($r('app.color.text')).constraintSize({ maxWidth: this.hostNameWidth }).flexShrink(1)
+      if (this.titleRoute) {
+        Text(this.titleRoute).fontSize(11).fontColor($r('app.color.muted')).maxLines(1)
       }
       SymbolGlyph($r('sys.symbol.chevron_down')).fontSize(10).fontColor([$r('app.color.muted')])
     }.height(40).padding({ left: 12, right: 11 })

@@ -37,7 +37,7 @@ Tap the host name and **刷新线路** to check again, or select a route manuall
 
 ### Navigation and shortcuts
 
-- **Switch hosts** — Tap the host name at the top left to choose a direct or cloud connection. The check mark identifies the selected connection. Choose **连接电脑主机** at the bottom of the menu to pair or manage computers.
+- **Switch hosts** — Long host names are shortened in the toolbar. Tap the name at the top left to see the full name and switch connections. A check mark identifies the current route. Choose **连接电脑主机** at the bottom of the menu to pair or manage computers.
 - **Navigation bar** — Threads, Usage and Settings appear by default. In **设置 → 底栏显示**, toggle Usage and Tasks independently. Threads and Settings stay visible. Settings also provides links to both optional pages. At 840 vp and above, a 54 vp navigation rail follows those preferences. Usage, Tasks and Settings use the full area beside it.
 - **Project filter** — Tap **全部项目** below the search box. Find a project by name or path, or choose **无项目** for threads without a project. Counts reflect the current thread search and status filter. Tap × beside the project to clear only that filter.
 - **Scrolling** — Swipe up in a long thread list to hide the search box, project filter and floating bottom bar. Swipe down to bring them back. The footer shows the matching count when filtered, totals for threads and projects on this host, and the number of distinct environments.
@@ -50,6 +50,15 @@ Tap the host name and **刷新线路** to check again, or select a route manuall
 - **Commands and tools** — Consecutive tool calls and commands collapse into a group showing the latest entry. Tap **+N** to expand it. Messages, questions and approvals stay separate.
 - **Thread settings** — Reopening a thread restores the agent, model, reasoning effort and permissions from the host. Local choices that have yet to sync survive an app restart.
 - **Workspace** — At 600 vp and above, you can collapse the thread list to give the conversation more room. Open it from the toolbar or a file link. At 600–839 vp, tap a diff line to append a reference to your draft and close the drawer. The app does not send the draft. Wider windows can show the workspace alongside the conversation.
+
+### Next prompt suggestions
+
+Turn on **设置 → 外观与展示 → 下一句建议** to receive suggestions for the open conversation. This preference is off by default and saved on this device. The host must also have prompt suggestions enabled.
+
+After the latest turn finishes, a suggestion from the host appears in gray if the composer has no text or attachments. The **长按填入** hint sits on its own line at the lower left.
+
+- Long-press for half a second or right-click to copy the suggestion into your draft. The cursor moves to the end. Edit the text and tap **发送** when ready.
+- Tap to type your own message. Typing a space inserts a space. Unused suggestions stay out of drafts and the conversation cache.
 
 ## Privacy, storage and notifications
 
@@ -64,6 +73,7 @@ On a physical device, HarmonyOS presents the [T3oh privacy policy](https://agree
 
 The main flow has been tested for 78 of the 83 features on the original checklist. Checks covered emulators, a physical tablet and a foldable phone. On the foldable, checks included system consent, opening the hosted policy, reconnecting over Tailscale and syncing with the screen off.
 
+- **Next prompt suggestions** — The setting persisted across emulator restarts. The editing gestures were verified with sample suggestions. Delivery from a live host still needs verification.
 - **Partially tested** — Switching from the relay to Tailscale worked on a physical phone. Wi-Fi to cellular handoff, long screen-off sessions and consent after a policy update still need verification. Single-choice and free-text answers worked. Multiple selection needs a provider that sends a real `multiSelect` question.
 - **Implemented, awaiting end-to-end verification** — Provider-supplied public reasoning summaries and third-party MCP sign-in, including the browser callback.
 - **Outside this release** — Direct file editing, Git write operations, PR and issue management, interactive terminals, remote device control, workflows, MCP server management and embedded MCP apps. The app also lacks provider account setup, thread sharing, voice input and read-aloud, and push notifications after exit.

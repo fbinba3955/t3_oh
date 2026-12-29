@@ -101,6 +101,13 @@ export interface Shell {
   projects: Project[]
   threads: Thread[]
   models: ModelChoice[]
+  // 当前连接确认支持建议后提供，重连后需重新订阅。
+  suggestionEpoch?: number
+}
+/** 仅用于当前会话的输入提示，未接受时不写入草稿或缓存。 */
+export interface PromptSuggestion {
+  runId: string
+  text: string
 }
 /** 展示名可能重复，选择与提交始终使用服务商的原始选项值。 */
 export interface QuestionOption {
