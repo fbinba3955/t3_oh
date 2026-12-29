@@ -4,6 +4,10 @@
 
 **t3_oh 0.1.0** is an unofficial, native ArkTS and ArkUI port of the T3 Code mobile client. Use a phone, foldable or tablet to continue a coding session, approve a command or review a diff. Your computer runs T3 Code and the agents, and keeps the project files. The app currently uses Simplified Chinese.
 
+![T3 Code on a HarmonyOS tablet in dark mode, with threads on the left, a conversation in the middle and a code diff on the right](./docs/images/tablet-workspace.png)
+
+*Tablet view with the workspace open. This screenshot shows an earlier navigation layout. The workspace now starts collapsed, and Usage replaces Tasks in the default navigation bar.*
+
 ## Connect to a computer
 
 Start T3 Code on the computer and configure an agent there. Choose either connection method in the app.
