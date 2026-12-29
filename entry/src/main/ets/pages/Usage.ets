@@ -1,4 +1,4 @@
-import { AgentIcon, Chip, GroupLabel, IconBtn, LoadingRows } from '../components/Shared'
+import { AgentIcon, Chip, GroupLabel, IconBtn, LoadingRows, ScrollTitlePage } from '../components/Shared'
 import { Client } from '../model/Client'
 import { AgentMark } from '../model/Types'
 import { Transport } from '../protocol/Transport'
@@ -275,8 +275,11 @@ export struct Usage {
   private option(label: string, value: number, range: boolean) {
     Text(label).fontSize(13).fontWeight(FontWeight.Medium).height(31).layoutWeight(1)
       .maxLines(1).textAlign(TextAlign.Center).borderRadius(16)
-      .fontColor((range ? this.duration : this.mode) === value ? $r('app.color.segText') : $r('app.color.muted'))
-      .backgroundColor((range ? this.duration : this.mode) === value ? $r('app.color.segActive') : Color.Transparent)
+      .fontColor((range ? this.duration : this.mode) !== value ? $r('app.color.muted') :
+        range ? $r('app.color.segText') : $r('app.color.blue'))
+      .backgroundColor(range && this.duration === value ? $r('app.color.segActive') : Color.Transparent)
+      .border({ width: range ? 0 : 0.8, radius: 16,
+        color: !range && this.mode === value ? $r('app.color.blueLine') : Color.Transparent })
       .accessibilitySelected((range ? this.duration : this.mode) === value)
       .onClick(() => this.choose(range ? this.mode : value, range ? value : this.duration))
   }
@@ -289,7 +292,7 @@ export struct Usage {
       this.option('Token', 1, false)
       this.option('费用', 2, false)
     }.padding(3).width(this.compact ? '100%' : this.columns > 1 ? 230 : 166)
-      .borderRadius(19).backgroundColor($r('app.color.seg'))
+      .backgroundColor(Color.Transparent).border({ width: 0.8, radius: 19, color: $r('app.color.glassRim') })
   }
 
   /** 主机名称与刷新按钮固定在顶部，极窄的右栏将切换控件移到第二行。 */
@@ -306,7 +309,7 @@ export struct Usage {
         if (!this.compact) {
           this.modes()
         }
-        IconBtn({ icon: $r('sys.symbol.arrow_clockwise'), label: '刷新用量', diameter: 36, action: () => {
+        IconBtn({ icon: $r('sys.symbol.arrow_clockwise'), label: '刷新用量', diameter: 36, listTitle: true, action: () => {
           this.loadLimits(true)
           this.load(true)
         } }).enabled(!this.loading && !this.limitsLoading && !!this.transport)
@@ -314,7 +317,8 @@ export struct Usage {
       if (this.compact) {
         this.modes()
       }
-    }.width('100%').constraintSize({ maxWidth: 1280 })
+    }.width('100%').constraintSize({ maxWidth: 1280 }).backgroundColor(Color.Transparent)
+      .padding({ top: this.columns > 1 ? 20 : 12 })
   }
 
   /** 仅在有效窗口上展示阈值颜色，未授权时不画进度。 */
@@ -537,22 +541,24 @@ export struct Usage {
     }.card()
   }
 
-  /** 手机为浮动导航保留滚动尾距，折叠屏及平板按实际分栏宽度排版。 */
+  /** 三种明细共用一张汇总卡，切换时仍由原滚动控制器回顶。 */
+  @Builder
+  private reportBody() {
+    Column({ space: 12 }) {
+      this.summary()
+      if (this.mode === 0) {
+        this.cards()
+      } else if (this.report?.models.length) {
+        this.breakdown()
+      }
+    }.width('100%').constraintSize({ maxWidth: 1280 }).padding({ bottom: this.vm.width < 600 ? 96 : 24 })
+  }
+
+  /** 使用实际内容区宽度决定卡片列数。 */
   build() {
-    Column({ space: 14 }) {
-      this.header()
-      Scroll(this.scroller) {
-        Column({ space: 12 }) {
-          this.summary()
-          if (this.mode === 0) {
-            this.cards()
-          } else if (this.report?.models.length) {
-            this.breakdown()
-          }
-        }.width('100%').padding({ bottom: this.vm.width < 600 ? 96 : 24 })
-      }.width('100%').constraintSize({ maxWidth: 1280 }).layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
-    }.width('100%').height('100%')
-      .padding({ left: this.columns > 1 ? 24 : 14, right: this.columns > 1 ? 24 : 14, top: this.columns > 1 ? 20 : 12 })
+    ScrollTitlePage({ scroller: this.scroller, header: (): void => this.header(), content: (): void => this.reportBody() })
+      .width('100%').height('100%')
+      .padding({ left: this.columns > 1 ? 24 : 14, right: this.columns > 1 ? 24 : 14 })
       .onSizeChange((_old: SizeOptions, size: SizeOptions) => this.resize(Number(size.width)))
   }
 }

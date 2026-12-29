@@ -5,12 +5,10 @@ import deviceInfo from '@ohos.deviceInfo'
 // 一次性检查能力。低版本不能在模块初始化或默认参数中读取 API 26 的枚举。
 let checkedTitle = false
 let titleMaterial: uiMaterial.Material | undefined
-// 首页保留 Flymby 的常规光感，独立标题容器内关闭容易被裁成方块的外阴影。
-let listTitleMaterial: uiMaterial.Material | undefined
 
-/** 只在系统支持光感时创建两种标题按钮材质，普通内容不应用材质。 */
-function homeTitleMaterial(list: boolean = false): uiMaterial.Material | undefined {
-  if (checkedTitle) return list ? listTitleMaterial : titleMaterial
+/** 只在系统支持光感时创建标题按钮材质，普通内容不应用材质。 */
+function homeTitleMaterial(): uiMaterial.Material | undefined {
+  if (checkedTitle) return titleMaterial
   checkedTitle = true
   if (deviceInfo.sdkApiVersion < 26) return undefined
   try {
@@ -21,21 +19,67 @@ function homeTitleMaterial(list: boolean = false): uiMaterial.Material | undefin
         style: uiMaterial.ImmersiveStyle.ULTRA_THIN, colorInvert: false, applyShadow: false,
         interactive: true, lightEffect: { color: '#FFFFFF' }
       })
-      listTitleMaterial = new uiMaterial.ImmersiveMaterial({
-        style: uiMaterial.ImmersiveStyle.REGULAR, applyShadow: false, interactive: true, lightEffect: {}
-      })
     }
     console.info('codex-t3材质 支持沉浸光感=' + supported + ' 开关状态=' + state +
       ' 材质档位=' + uiMaterial.getGlobalMaterialLevel() + ' 标题已启用=' + !!titleMaterial)
   } catch {
     console.warn('codex-t3材质 标题材质不可用，使用普通底板')
   }
-  return list ? listTitleMaterial : titleMaterial
+  return titleMaterial
 }
 
 /** 悬浮导航与标题遵循同一系统开关，禁用光感时不创建 HDS 交互材质。 */
 export function supportsImmersiveControls(): boolean {
   return homeTitleMaterial() !== undefined
+}
+
+/** 与 Flymby 顶栏一样，在前 56 vp 内增强模糊，到顶或下拉回弹时完全透明。 */
+export function titleBlurRadius(offset: number): number {
+  return Math.round(48 * Math.min(1, Math.max(0, offset) / 56))
+}
+
+/** 只模糊从标题后方经过的内容，下缘渐变到清晰，标题和按钮本身不参与模糊。 */
+export function titleBlurMask(height: number, viewport: number): LinearGradientBlurOptions {
+  // 下缘固定用 16 vp 过渡，避免状态栏或双行标题增高后，底部按钮后方的文字提前变清晰。
+  const end = Math.min(1, (height + 16) / Math.max(1, viewport))
+  const start = Math.min(end - 0.001, height / Math.max(1, viewport))
+  return { fractionStops: [[1, 0], [1, start], [0, end]], direction: GradientDirection.Bottom }
+}
+
+/** 普通滚动页共用的透明顶栏，保留各页原有的标题内容和滚动控制器。 */
+@ComponentV2
+export struct ScrollTitlePage {
+  @BuilderParam header: () => void
+  @BuilderParam content: () => void
+  @Param scroller: Scroller = new Scroller()
+  @Param gap: number = 14
+  // 分屏时标题可能换行，留白和渐变范围随标题实测高度一起改变。
+  @Local private headerHeight: number = 56
+  @Local private viewportHeight: number = 600
+  @Local private radius: number = 0
+
+  /** 边缘淡出和渐变模糊须分别放在内外层，同一节点上同时使用会导致内容消失。 */
+  build() {
+    Stack({ alignContent: Alignment.Top }) {
+      Column() {
+        Scroll(this.scroller) {
+          Column() { this.content() }.width('100%').padding({ top: this.headerHeight + this.gap })
+        }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
+          .fadingEdge(true)
+          .onDidScroll(() => {
+            const next = titleBlurRadius(this.scroller.currentOffset().yOffset)
+            if (next !== this.radius) this.radius = next
+          })
+          .onReachStart(() => { this.radius = 0 })
+      }.width('100%').height('100%')
+        .linearGradientBlur(this.radius, titleBlurMask(this.headerHeight, this.viewportHeight))
+      Column() { this.header() }.width('100%').hitTestBehavior(HitTestMode.Transparent)
+        .onSizeChange((_old: SizeOptions, size: SizeOptions) => {
+          if (Number(size.height) > 0) this.headerHeight = Number(size.height)
+        })
+    }.width('100%').height('100%')
+      .onSizeChange((_old: SizeOptions, size: SizeOptions) => { this.viewportHeight = Number(size.height) })
+  }
 }
 
 /** 自绘 Stack 不属于系统标题区。每栏仅让标题行进入 Navigation，滚动内容与原有返回逻辑独立。 */
@@ -68,12 +112,19 @@ export struct GlassPanel {
   @Param floating: boolean = false
   @Param title: boolean = false
   @Param listTitle: boolean = false
+  // 主机胶囊静止时只画轮廓，避免系统材质在深色背景上叠灰。
+  @Local private pressed: boolean = false
 
   /** 仅悬浮导航需要模糊下方的列表，输入区与内容分开排版。 */
   build() {
-    if (this.title && homeTitleMaterial(this.listTitle) !== undefined) {
+    if (this.title && homeTitleMaterial() !== undefined) {
       Stack() { this.content() }
-        .borderRadius(this.radius).systemMaterial(homeTitleMaterial(this.listTitle))
+        .border({ width: this.listTitle ? 0.8 : 0, color: $r('app.color.glassRim'), radius: this.radius })
+        .backgroundColor(Color.Transparent)
+        .systemMaterial(this.listTitle && !this.pressed ? undefined : homeTitleMaterial())
+        .onTouch((event: TouchEvent) => {
+          if (this.listTitle && event.type !== TouchType.Move) this.pressed = event.type === TouchType.Down
+        })
     } else if (this.floating) {
       Stack() { this.content() }
         .width('100%').height(58).borderRadius(29)
@@ -84,7 +135,8 @@ export struct GlassPanel {
     } else {
       Stack() { this.content() }
         .borderRadius(this.radius)
-        .backgroundColor(this.title ? $r('app.color.titleGlass') : $r('app.color.glassPanel'))
+        .backgroundColor(this.listTitle ? Color.Transparent :
+          this.title ? $r('app.color.titleGlass') : $r('app.color.glassPanel'))
         .border({ width: 1, color: { top: $r('app.color.specular'), bottom: $r('app.color.glassRim'),
           left: $r('app.color.glassRim'), right: $r('app.color.glassRim') }, radius: this.radius })
     }
@@ -149,6 +201,8 @@ export struct IconBtn {
   // 仅 Navigation 中的独立标题按钮设置，普通内容按钮始终走基础样式。
   @Param luminous: boolean = false
   @Param listTitle: boolean = false
+  // 仅当前按钮在按压期间启用材质，选中状态由图标和描边单独表达。
+  @Local private pressed: boolean = false
   @Param diameter: number = 38
   @Event action: () => void = () => {}
 
@@ -165,16 +219,20 @@ export struct IconBtn {
 
   /** 系统材质和手工底板互斥。旧系统继续提供按压反馈。 */
   build() {
-    if (this.luminous && homeTitleMaterial(this.listTitle)) {
+    if (this.luminous && homeTitleMaterial()) {
       Button({ type: ButtonType.Circle }) { this.glyph() }
         .width(this.diameter).height(this.diameter).padding(0).borderRadius(this.diameter / 2)
         .buttonStyle(ButtonStyleMode.NORMAL).backgroundColor(Color.Transparent)
-        .systemMaterial(homeTitleMaterial(this.listTitle))
+        .border({ width: this.listTitle && !this.selected ? 0.8 : 0, color: $r('app.color.glassRim'), radius: this.diameter / 2 })
+        .systemMaterial(this.listTitle && !this.pressed ? undefined : homeTitleMaterial())
+        .onTouch((event: TouchEvent) => {
+          if (this.listTitle && event.type !== TouchType.Move) this.pressed = event.type === TouchType.Down
+        })
         .accessibilityText(this.label).accessibilitySelected(this.selected).onClick(() => this.action())
     } else {
       Button({ type: ButtonType.Normal }) { this.glyph() }
         .width(this.diameter).height(this.diameter).padding(0).buttonStyle(ButtonStyleMode.NORMAL)
-        .backgroundColor(this.accent && !this.luminous ? $r('app.color.brand') :
+        .backgroundColor(this.listTitle ? Color.Transparent : this.accent && !this.luminous ? $r('app.color.brand') :
           this.selected ? $r('app.color.tint') : $r('app.color.glassButton'))
         .border({ width: this.selected ? 0 : 1, radius: this.diameter / 2,
           color: { top: this.luminous ? $r('app.color.specular') : $r('app.color.glassRim'),

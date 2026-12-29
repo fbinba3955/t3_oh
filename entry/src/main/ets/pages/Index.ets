@@ -681,11 +681,10 @@ struct Index {
 
   build() {
     Stack({ alignContent: Alignment.Top }) {
-      // 会话首页不绘制顶部光晕。详情页、连接设置和其他页保留各自的背景。
-      if (this.vm.tab !== 0 || this.vm.chat || !this.vm.current || this.vm.overlay === 'hosts') {
+      // 透明滚动顶栏直接透出画布，仅聊天详情保留原有光晕。
+      if (this.vm.chat && this.vm.tab === 0 && this.vm.current && this.vm.overlay !== 'hosts') {
         Row().width('100%').height(224).radialGradient({ center: ['50%', '0%'], radius: 215,
-          colors: [[this.vm.chat && this.vm.tab === 0 ? $r('app.color.glow') : $r('app.color.canvasGlow'), 0],
-            [this.vm.chat && this.vm.tab === 0 ? Color.Transparent : $r('app.color.canvasFade'), 1]] })
+          colors: [[$r('app.color.glow'), 0], [Color.Transparent, 1]] })
           .edgeBackground().scale({ x: 1.25, y: 0.68, centerY: 0 }).hitTestBehavior(HitTestMode.None)
       }
       if (this.privacy === PrivacyState.Unsigned || this.privacy === PrivacyState.Updated ||

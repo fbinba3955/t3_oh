@@ -4,7 +4,7 @@ import { pasteboard } from '@kit.BasicServicesKit'
 import { scanBarcode, scanCore } from '@kit.ScanKit'
 import { Client } from '../model/Client'
 import { Host } from '../protocol/Transport'
-import { IconBtn } from '../components/Shared'
+import { IconBtn, ScrollTitlePage } from '../components/Shared'
 
 /** 主机配对和切换。扫码由系统处理，客户端不直接持有相机权限。 */
 @ComponentV2
@@ -59,7 +59,7 @@ export struct Pair {
   private heading() {
     Row({ space: 12 }) {
       if (this.vm.current) {
-        IconBtn({ icon: $r('sys.symbol.chevron_left'), label: '返回', action: () => {
+        IconBtn({ icon: $r('sys.symbol.chevron_left'), label: '返回', listTitle: true, action: () => {
           this.vm.overlay = ''
           this.vm.link = ''
         } })
@@ -69,9 +69,10 @@ export struct Pair {
       Text('连接电脑主机').fontSize(this.wide ? 25 : 22).fontWeight(FontWeight.Bold).fontColor($r('app.color.text'))
         .layoutWeight(1).maxLines(1).minFontSize(17).maxFontSize(this.wide ? 25 : 22)
       Text('协议 v2').fontSize(12).fontWeight(FontWeight.Medium).fontColor($r('app.color.muted'))
-        .padding({ left: 10, right: 10, top: 5, bottom: 5 }).backgroundColor($r('app.color.tile'))
+        .padding({ left: 10, right: 10, top: 5, bottom: 5 }).backgroundColor(Color.Transparent)
         .border({ width: 0.6, color: $r('app.color.line') }).borderRadius(16)
-    }.width('100%').padding({ left: 2, right: 2 }).margin({ bottom: this.wide ? 5 : 2 })
+    }.width('100%').constraintSize({ maxWidth: this.wide ? 926 : 500 })
+      .padding({ left: 18, right: 18, top: this.wide ? 40 : 16, bottom: this.wide ? 5 : 2 })
   }
 
   /** 取景框四个圆角复用同一组线条，中心保留扫码图标。 */
@@ -228,27 +229,31 @@ export struct Pair {
     }.width('100%').margin({ top: 3 })
   }
 
-  build() {
-    Scroll() {
-      Column({ space: this.wide ? 18 : 14 }) {
-        this.heading()
-        // 账号表单在横竖屏下复用同一节点，调整列数时保留已输入的验证信息。
-        GridRow({ columns: this.wide ? 2 : 1, gutter: this.wide ? 18 : 14 }) {
-          GridCol() {
-            Column({ space: 16 }) {
-              Account({ vm: this.vm })
-              if (this.wide) {
-                this.savedHosts()
-              }
-            }.width('100%')
-          }
-          GridCol() { this.directPairing() }
-        }.width('100%').alignItems(ItemAlign.Start)
-        if (!this.wide) {
-          this.savedHosts()
+  /** 登录表单和配对操作共用滚动区，保留键盘弹出后的可用高度。 */
+  @Builder
+  private hostBody() {
+    Column({ space: this.wide ? 18 : 14 }) {
+      // 账号表单在横竖屏下复用同一节点，调整列数时保留已输入的验证信息。
+      GridRow({ columns: this.wide ? 2 : 1, gutter: this.wide ? 18 : 14 }) {
+        GridCol() {
+          Column({ space: 16 }) {
+            Account({ vm: this.vm })
+            if (this.wide) {
+              this.savedHosts()
+            }
+          }.width('100%')
         }
-      }.width('100%').constraintSize({ maxWidth: this.wide ? 926 : 500 })
-      .padding({ top: this.wide ? 40 : 16, left: 16, right: 16, bottom: 36 })
-    }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
+        GridCol() { this.directPairing() }
+      }.width('100%').alignItems(ItemAlign.Start)
+      if (!this.wide) {
+        this.savedHosts()
+      }
+    }.width('100%').constraintSize({ maxWidth: this.wide ? 926 : 500 })
+      .padding({ left: 16, right: 16, bottom: 36 })
+  }
+
+  /** 标题固定后，返回按钮始终可以直接操作。 */
+  build() {
+    ScrollTitlePage({ header: (): void => this.heading(), content: (): void => this.hostBody(), gap: this.wide ? 18 : 14 })
   }
 }

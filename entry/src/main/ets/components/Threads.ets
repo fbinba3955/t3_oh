@@ -1,6 +1,6 @@
 import { Client } from '../model/Client'
 import { Thread, Project } from '../model/Types'
-import { IconBtn, Chip, LoadingRows, AgentIcon, GlassPanel, LuminousTitle } from './Shared'
+import { IconBtn, Chip, LoadingRows, AgentIcon, GlassPanel, LuminousTitle, titleBlurMask, titleBlurRadius } from './Shared'
 import { quickHostMenu } from './Pickers'
 import { routeLabel } from '../protocol/Routes'
 
@@ -85,6 +85,9 @@ export struct Threads {
   @Local menuId: string = ''
   // 手动切换排序时回到列表开头，日常订阅刷新不打断滚动。
   private listScroller: Scroller = new Scroller()
+  // 只对滚到悬浮标题下的列表项应用渐变，工具栏展开后列表不与标题重叠。
+  @Local private listHeight: number = 600
+  @Local private titleBlur: number = 0
 
   /** 只有工具显隐实际变化时才同步手机底栏。 */
   @Monitor('browsing')
@@ -142,6 +145,8 @@ export struct Threads {
 
   /** 向上浏览时收起工具，反向小幅滚动就能恢复。布局调整和回弹不参与累计。 */
   private scrollList(offset: number, state: ScrollState): void {
+    const radius = titleBlurRadius(this.listScroller.currentOffset().yOffset)
+    if (radius !== this.titleBlur) this.titleBlur = radius
     // 下拉越过顶部再松手时，弹簧回位也会产生正位移，不能当作一次上滑。
     if (this.scrollSource === ScrollSource.EDGE_EFFECT) {
       this.travel = 0
@@ -1014,7 +1019,6 @@ export struct Threads {
         }.width('100%').layoutWeight(1).scrollBar(BarState.Off)
           // 首行仍让出标题高度，滚动时可从按钮下方经过，但不能与系统时间、电量重叠。
           .contentStartOffset(this.underTitle ? 64 : 0)
-          // 只让滚出视口的列表项逐渐透明，标题栏不绘制任何遮罩或底色。
           .fadingEdge(this.underTitle)
           .onScrollIndex((first: number, last: number) => {
             this.shortList = first <= 1 && last >= this.rows.length - 1
@@ -1029,12 +1033,15 @@ export struct Threads {
               ' 纵向偏移=' + this.listScroller.currentOffset().yOffset + ' 到达末尾=' + this.listScroller.isAtEnd())
           })
           .onReachStart(() => {
+            this.titleBlur = 0
             console.debug('codex-t3列表 到达顶部 已收起=' + this.browsing + ' 来源=' + this.scrollSource)
             this.showControls()
           })
       }
     }.width('100%').height('100%').padding({ left: this.vm.width < 600 ? 16 : 12,
       right: this.vm.width < 600 ? 16 : 12, top: this.topInset + (this.underTitle ? 0 : 64) })
+      .onSizeChange((_old: SizeOptions, size: SizeOptions) => { this.listHeight = Number(size.height) })
+      .linearGradientBlur(this.underTitle ? this.titleBlur : 0, titleBlurMask(this.topInset + 56, this.listHeight))
   }
 
   /** 底栏收起后不预留占位，列表一直延伸到系统手势区。 */

@@ -4,7 +4,7 @@ import { notificationManager } from '@kit.NotificationKit'
 import { Client, modeLabel } from '../model/Client'
 import { openStatement } from '../model/Privacy'
 import { routeLabel } from '../protocol/Routes'
-import { Chip, GroupLabel } from '../components/Shared'
+import { Chip, GroupLabel, ScrollTitlePage } from '../components/Shared'
 
 // 只处理应用加载之前遗留的下载中间文件和 PDF 预览缓存，跳过本次仍可能在用的文件。
 const OPENED_AT = Date.now()
@@ -442,24 +442,34 @@ export struct Settings {
     }.width('100%')
   }
 
+  /** 与下方分组共用最大宽度，滚动时标题的位置保持不变。 */
+  @Builder
+  private header() {
+    Text('设置').fontSize(24).fontWeight(FontWeight.Bold).fontColor($r('app.color.text'))
+      .width('100%').constraintSize({ maxWidth: 1240 }).padding({ left: 20, top: 16 })
+  }
+
   /** 按实际分配宽度切换为左概览、右设置分组，支持平板分屏和折叠屏。 */
+  @Builder
+  private settingsBody() {
+    Column({ space: 12 }) {
+      if (this.paneWidth >= 720) {
+        Row({ space: 18 }) {
+          Column() { this.overview() }.width('47%')
+          Column() { this.options() }.layoutWeight(1)
+        }.alignItems(VerticalAlign.Top).width('100%')
+      } else {
+        this.overview()
+        this.options()
+      }
+    }.width('100%').constraintSize({ maxWidth: 1240 })
+      .padding({ left: 16, right: 16, bottom: this.vm.width < 600 ? 108 : 24 })
+  }
+
+  /** 页面滚动只改变标题下方的模糊范围。 */
   build() {
-    Scroll() {
-      Column({ space: 12 }) {
-        Text('设置').fontSize(24).fontWeight(FontWeight.Bold).fontColor($r('app.color.text'))
-          .width('100%').padding({ left: 4, top: 4 })
-        if (this.paneWidth >= 720) {
-          Row({ space: 18 }) {
-            Column() { this.overview() }.width('47%')
-            Column() { this.options() }.layoutWeight(1)
-          }.alignItems(VerticalAlign.Top).width('100%')
-        } else {
-          this.overview()
-          this.options()
-        }
-      }.width('100%').constraintSize({ maxWidth: 1240 })
-      .padding({ left: 16, right: 16, top: 12, bottom: this.vm.width < 600 ? 108 : 24 })
-    }.width('100%').height('100%').align(Alignment.Top)
+    ScrollTitlePage({ header: (): void => this.header(), content: (): void => this.settingsBody(), gap: 12 })
+      .width('100%').height('100%')
       .onAreaChange((_old: Area, area: Area) => { this.paneWidth = Number(area.width) })
   }
 }

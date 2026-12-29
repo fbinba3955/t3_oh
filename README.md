@@ -37,6 +37,8 @@ Tap the host name and **刷新线路** to check again, or select a route manuall
 
 ### Navigation and shortcuts
 
+Threads, Usage, Settings, Host Tasks and **连接电脑主机** (Connect to a computer) have transparent headers at the top of the page. As you scroll, content gradually blurs as it passes behind the header. Titles and buttons stay sharp. Scroll back to the top to clear the blur.
+
 - **Switch hosts** — Long host names are shortened in the toolbar. Tap the name at the top left to see the full name and switch connections. A check mark identifies the current route. Choose **连接电脑主机** at the bottom of the menu to pair or manage computers.
 - **Navigation bar** — Threads, Usage and Settings appear by default. In **设置 → 底栏显示**, toggle Usage and Tasks independently. Threads and Settings stay visible. Settings also provides links to both optional pages. At 840 vp and above, a 54 vp navigation rail follows those preferences. Usage, Tasks and Settings use the full area beside it.
 - **Project filter** — Tap **全部项目** below the search box. Find a project by name or path, or choose **无项目** for threads without a project. Counts reflect the current thread search and status filter. Tap × beside the project to clear only that filter.
@@ -73,6 +75,7 @@ On a physical device, HarmonyOS presents the [T3oh privacy policy](https://agree
 
 The main flow has been tested for 78 of the 83 features on the original checklist. Checks covered emulators, a physical tablet and a foldable phone. On the foldable, checks included system consent, opening the hosted policy, reconnecting over Tailscale and syncing with the screen off.
 
+- **Headers** — On a foldable phone in dark mode, scrolling and returning to the top worked in Threads, Usage, Settings and the connection screen. Switching between Quotas, Token and Cost also worked. The Host Tasks list fit on one screen, so only its transparent header was verified.
 - **Next prompt suggestions** — The setting persisted across emulator restarts. The editing gestures were verified with sample suggestions. Delivery from a live host still needs verification.
 - **Partially tested** — Switching from the relay to Tailscale worked on a physical phone. Wi-Fi to cellular handoff, long screen-off sessions and consent after a policy update still need verification. Single-choice and free-text answers worked. Multiple selection needs a provider that sends a real `multiSelect` question.
 - **Implemented, awaiting end-to-end verification** — Provider-supplied public reasoning summaries and third-party MCP sign-in, including the browser callback.
