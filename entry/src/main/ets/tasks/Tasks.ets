@@ -13,6 +13,7 @@ export struct Tasks {
   @Param shell: Shell = { projects: [], threads: [], models: [] }
   @Param detailTasks: BackgroundSummary | undefined = undefined
   @Param host: string = ''
+  @Param scope: string = ''
   @Event onOpen: (id: string) => void = () => {}
 
   @Local private work: Activities = { background: [], threads: [] }
@@ -42,6 +43,9 @@ export struct Tasks {
   @Local private minutes: string = ''
   @Local private once: string = ''
 
+  // 用打开表单时的授权范围和时间文本判断是否仍在编辑同一任务。
+  private editScope: string = ''
+  private openedOnce: string = ''
   private commandId: string = ''
   private timer: number = -1
   private unsubscribe: (() => void) | undefined = undefined
@@ -78,16 +82,22 @@ export struct Tasks {
   }
 
   /** 重连时读取主机完整快照，避免重放上次未确认的写入。 */
-  @Monitor('transport', 'host')
+  @Monitor('transport', 'scope')
   private connect(): void {
     const epoch = ++this.epoch
     this.unsubscribe?.()
     this.unsubscribe = undefined
     this.snapshot = { tasks: [] }
-    this.editing = false
-    this.original = null
-    this.title = ''
-    this.prompt = ''
+    if (!this.editing || !this.scope || this.scope !== this.editScope) {
+      this.editing = false
+      this.original = null
+      this.title = ''
+      this.prompt = ''
+      this.formError = ''
+    } else if (this.saving) {
+      this.formError = '连接中断，提交结果未知，请核对主机任务后再操作'
+    }
+    this.confirmDelete = false
     this.saving = false
     this.switching = ''
     this.actionError = ''
@@ -99,6 +109,10 @@ export struct Tasks {
       if (epoch !== this.epoch) return
       this.loading = false
       this.snapshot = snapshot
+      if (this.editing && this.original) {
+        const conflict = this.taskConflict(this.original)
+        if (conflict) this.formError = conflict
+      }
     }, (reason: string) => {
       if (epoch !== this.epoch) return
       this.loading = false
@@ -127,6 +141,7 @@ export struct Tasks {
     if (this.switching || this.loading || this.streamError || this.saving) return
     const task = this.snapshot.tasks.find((entry: ScheduledTask) => entry.id === id)
     if (id && !task) return
+    this.editScope = this.scope
     this.original = task ?? null
     this.commandId = task ? '' : newCommandId()
     this.title = task?.title ?? ''
@@ -139,25 +154,51 @@ export struct Tasks {
     this.time = task?.schedule.timeOfDay ?? '09:00'
     const days = task?.schedule.weekdays
     this.weekdays = days && days.length > 0 ? days : [0, 1, 2, 3, 4, 5, 6]
-    this.minutes = String((task?.schedule.everyMs ?? 3600000) / 60000)
-    this.once = localRunTime(task?.schedule.runAt)
+    // 主机可读取旧短周期，但写入时要求至少一分钟。保存前需明确确认旧值的变更。
+    this.minutes = String(Math.max(60000, task?.schedule.everyMs ?? 3600000) / 60000)
+    this.openedOnce = localRunTime(task?.schedule.runAt)
+    this.once = this.openedOnce
     this.confirmDelete = false
     this.actionError = ''
     this.formError = ''
     this.editing = true
   }
 
+  /** 重连后及提交前均核对打开时的原始版本，不把新快照覆写到草稿上。 */
+  private taskConflict(task: ScheduledTask): string {
+    const current = this.snapshot.tasks.find((entry: ScheduledTask) => entry.id === task.id)
+    if (!current) return '任务已在主机上删除'
+    return current.updatedAt === task.updatedAt ? '' : '任务已在主机上修改，请重新打开后编辑'
+  }
+
+  /** 旧任务不能原样写回短周期，明确提示保存后的执行间隔，取消时不修改主机。 */
+  private save(): void {
+    const interval = this.original?.schedule.everyMs
+    if (!interval || interval >= 60000 || this.kind !== 'interval' || this.minutes.trim() !== '1') {
+      this.submit(false)
+      return
+    }
+    const epoch = this.epoch
+    const task = this.original
+    this.getUIContext().showAlertDialog({
+      title: '将任务间隔调整为 1 分钟？',
+      message: '原间隔为 ' + interval / 1000 + ' 秒。主机要求保存时至少为 1 分钟，取消将保留原任务。',
+      primaryButton: { value: '取消', action: () => {} },
+      secondaryButton: { value: '调整并保存', action: () => {
+        if (epoch === this.epoch && task === this.original) this.submit(false)
+      } }
+    })
+  }
+
   /** 提交时校验主机版本。失败保留用户输入，新建重试沿用同一命令编号。 */
   private async submit(remove: boolean): Promise<void> {
     const client = this.transport
     const task = this.original
-    if (!client || this.saving || this.streamError || (remove && (!task || !this.confirmDelete))) return
+    if (!client || this.loading || !this.editing || this.editScope !== this.scope ||
+      this.saving || this.streamError || (remove && (!task || !this.confirmDelete))) return
     if (task) {
-      const current = this.snapshot.tasks.find((entry: ScheduledTask) => entry.id === task.id)
-      if (!current || current.updatedAt !== task.updatedAt) {
-        this.formError = current ? '任务已在主机上修改，请重新打开后编辑' : '任务已在主机上删除'
-        return
-      }
+      this.formError = this.taskConflict(task)
+      if (this.formError) return
     }
     const epoch = this.epoch
     this.saving = true
@@ -169,7 +210,7 @@ export struct Tasks {
         const draft: TaskDraft = {
           title: this.title, prompt: this.prompt, enabled: this.formEnabled, projectId: this.projectId,
           provider: this.provider, model: this.model, kind: this.kind, time: this.time,
-          weekdays: this.weekdays, minutes: this.minutes, once: this.once
+          weekdays: this.weekdays, minutes: this.minutes, once: this.once, openedOnce: this.openedOnce
         }
         await saveTask(client, draft, task, this.commandId, this.shell)
       }
@@ -420,6 +461,10 @@ export struct Tasks {
             .onChange((value: string) => { this.minutes = value })
           Text('分钟').fontSize(14).fontColor($r('app.color.muted'))
         }.width('100%')
+        if (this.original?.schedule.everyMs && this.original.schedule.everyMs < 60000) {
+          Text('原任务间隔不足 1 分钟，保存时需调整为至少 1 分钟。')
+            .fontSize(12).fontColor($r('app.color.muted')).width('100%')
+        }
       } else if (this.kind === 'once') {
         Text('手机时间（年-月-日 时:分）').width('100%').fontSize(13).fontColor($r('app.color.muted'))
         TextInput({ text: this.once, placeholder: '2027-01-31 09:00' }).fontSize(15)
@@ -444,7 +489,7 @@ export struct Tasks {
         Text(this.original ? '编辑定时任务' : '新建定时任务').layoutWeight(1).textAlign(TextAlign.Center)
           .fontSize(17).fontWeight(FontWeight.Bold).fontColor($r('app.color.text')).maxLines(1)
         Chip({ label: this.saving ? '提交中' : '保存', active: true,
-          disabled: this.saving || this.confirmDelete || !!this.streamError, action: () => { this.submit(false) } })
+          disabled: this.loading || this.saving || this.confirmDelete || !!this.streamError, action: () => this.save() })
       }.width('100%').constraintSize({ maxWidth: 620 })
       if (this.formError || this.streamError) {
         Text(this.streamError || this.formError).width('100%').fontSize(13).fontColor($r('app.color.red'))
@@ -475,7 +520,7 @@ export struct Tasks {
                 .width('100%').fontSize(14).fontColor($r('app.color.red'))
               Row({ space: 10 }) {
                 Chip({ label: '保留任务', action: () => { this.confirmDelete = false } })
-                Chip({ label: '确认删除', danger: true, disabled: !!this.streamError, action: () => { this.submit(true) } })
+                Chip({ label: '确认删除', danger: true, disabled: this.loading || !!this.streamError, action: () => { this.submit(true) } })
               }
             } else {
               Chip({ label: '删除任务', danger: true, action: () => { this.confirmDelete = true } })

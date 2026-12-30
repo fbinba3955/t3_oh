@@ -3,9 +3,12 @@ import { Thread, Project } from '../model/Types'
 import { IconBtn, Chip, LoadingRows, AgentIcon, GlassPanel, LuminousTitle, titleBlurMask, titleBlurRadius } from './Shared'
 import { quickHostMenu } from './Pickers'
 import { routeLabel } from '../protocol/Routes'
+import { copyLocalText } from '../messages/MessageText'
 
 // 归档是独立列表，其余选项均在当前项目和排序之内筛选。
-const THREAD_FILTERS: string[] = ['全部会话', '运行中', '等待操作', '已搞定']
+const THREAD_FILTERS: string[] = ['全部会话', '运行中', '等待操作', '已搞定', '置顶']
+// 快捷分组和菜单使用同一筛选项，置顶状态始终来自主机。
+const PINNED_FILTER: number = 4
 // v0.1.18 ProviderRequestKind 为审批类型，未识别的运行中请求只计入待办总数。
 const APPROVAL_KINDS: string[] = ['command', 'file-read', 'file-change', 'mcp-elicitation', 'permission']
 
@@ -25,7 +28,7 @@ class RowItem {
     const t = this.thread
     if (!t) return JSON.stringify(['group', this.id, this.title, String(this.count)])
     return JSON.stringify(['thread', this.id, t.project, this.projectName, t.title, t.status, String(t.archived), String(t.pinned), !!t.settled,
-      t.parentId ?? '', String(t.forked), t.runStatus ?? '', t.requestKind ?? '', String(t.agentCount), String(t.planReady),
+      t.branch, t.worktreePath, t.parentId ?? '', String(t.forked), t.runStatus ?? '', t.requestKind ?? '', String(t.agentCount), String(t.planReady),
       t.goal?.status ?? '', String(this.first), String(this.last), String(byActivity ? t.activityTime ?? t.time : t.time),
       t.agent?.driver, t.agent?.accent, t.agent?.badge, t.agent?.iconUrl, t.selection.provider, t.selection.model, t.selection.effort])
   }
@@ -73,6 +76,8 @@ export struct Threads {
   // undefined 查看全部，空串汇总无项目会话，其他值始终按主机项目 ID 精确匹配。
   @Local private projectFilter: string | undefined = undefined
   @Local private projectSheetOpen: boolean = false
+  // 长按和右键共用菜单，单击仍打开项目选择面板。
+  @Local private projectMenuOpen: boolean = false
   @Local private projectQuery: string = ''
   @Local archive: boolean = false
   @Local batch: boolean = false
@@ -84,7 +89,7 @@ export struct Threads {
   @Local busy: boolean = false
   @Local menuId: string = ''
   // 手动切换排序时回到列表开头，日常订阅刷新不打断滚动。
-  private listScroller: Scroller = new Scroller()
+  private listScroller: ListScroller = new ListScroller()
   // 只对滚到悬浮标题下的列表项应用渐变，工具栏展开后列表不与标题重叠。
   @Local private listHeight: number = 600
   @Local private titleBlur: number = 0
@@ -112,6 +117,7 @@ export struct Threads {
     this.query = ''
     this.projectFilter = undefined
     this.projectSheetOpen = false
+    this.projectMenuOpen = false
     this.projectQuery = ''
     this.filter = 0
     this.archive = false
@@ -211,7 +217,8 @@ export struct Threads {
         Text('到底了').fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.muted'))
         Divider().width(32).strokeWidth(1).color($r('app.color.line'))
       }
-      if (this.projectFilter !== undefined || this.query.trim() || this.filter) {
+      if (this.projectFilter !== undefined || this.query.trim() || this.filter ||
+        (this.latest && this.searchResults.length < this.listThreads.length)) {
         Text('匹配 ' + this.projectCount(this.projectFilter) + ' 个会话').fontSize(12).fontColor($r('app.color.muted'))
       }
       Text(this.totalLabel).fontSize(12).fontColor($r('app.color.hint')).textAlign(TextAlign.Center)
@@ -248,32 +255,42 @@ export struct Threads {
     return names
   }
 
-  /** 按当前归档范围和关键词取候选会话，供列表与快捷筛选共用。 */
+  /** 最新隐藏已搞定会话，显式筛选「已搞定」时仍可查看和撤销。列表与项目计数共用候选集。 */
   @Computed
   get searchResults(): Thread[] {
     const needle = this.query.toLowerCase().trim()
+    const hideSettled = this.latest && this.filter !== 3
+    if (!needle && !hideSettled) return this.listThreads
     const projects = this.projectNames
-    if (!needle) return this.listThreads
-    return this.listThreads.filter(t =>
-      (t.title + ' ' + (projects.get(t.project) ?? '无项目')).toLowerCase().includes(needle))
+    return this.listThreads.filter(t => (!hideSettled || !t.settled) &&
+      (!needle || (t.title + ' ' + (projects.get(t.project) ?? '无项目')).toLowerCase().includes(needle)))
   }
 
   /** 项目面板的计数跟随当前状态筛选。 */
   @Computed
   get matchingThreads(): Thread[] {
-    if (this.archive || !this.filter) return this.searchResults
-    return this.searchResults.filter(t => this.filter === 1 ? t.status === 'running' :
-      this.filter === 2 ? t.status === 'waiting' : !!t.settled)
+    const results = this.searchResults
+    if (this.archive) return results
+    switch (this.filter) {
+      case 1: return results.filter(t => t.status === 'running')
+      case 2: return results.filter(t => t.status === 'waiting')
+      case 3: return results.filter(t => !!t.settled)
+      case PINNED_FILTER: return results.filter(t => !!t.pinned)
+      default: return results
+    }
   }
 
-  /** 运行和等待数量跟随项目与搜索，点选其中一个时仍能看到另一个的数量。 */
+  /** 快捷分组独立计数，均跟随项目、搜索和最新模式的可见范围。 */
   @Computed
   get stateCounts(): number[] {
-    const counts = [0, 0, 0]
+    const counts = new Array<number>(THREAD_FILTERS.length).fill(0)
     const projects = this.projectNames
     const project = this.projectFilter
+    const latest = this.latest
     for (const t of this.searchResults) {
+      if (latest && t.settled) continue
       if (project !== undefined && (projects.has(t.project) ? t.project : '') !== project) continue
+      if (t.pinned) counts[PINNED_FILTER]++
       if (t.status === 'running') counts[1]++
       if (t.status === 'waiting') counts[2]++
     }
@@ -289,7 +306,16 @@ export struct Threads {
     const list = id === undefined ? this.matchingThreads.slice() :
       this.matchingThreads.filter(t => (projects.has(t.project) ? t.project : '') === id)
     if (this.latest) {
-      return list.sort(latestOrder).map((t: Thread, index: number) => {
+      list.sort(latestOrder)
+    } else {
+      list.sort((a: Thread, b: Thread) => {
+        if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1
+        return activity ? (b.activityTime ?? b.time) - (a.activityTime ?? a.time) : b.time - a.time
+      })
+    }
+    // 单独查看置顶时直接展示会话与项目名，不受普通列表中置顶区折叠状态的影响。
+    if (this.latest || this.filter === PINNED_FILTER) {
+      return list.map((t: Thread, index: number) => {
         const item = new RowItem()
         item.id = t.id
         item.thread = t
@@ -300,10 +326,6 @@ export struct Threads {
       })
     }
     const groups = new Map<string, Thread[]>()
-    list.sort((a: Thread, b: Thread) => {
-      if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1
-      return activity ? (b.activityTime ?? b.time) - (a.activityTime ?? a.time) : b.time - a.time
-    })
     for (const t of list) {
       const key = t.pinned ? 'pinned' : this.vm.byProject ? (projects.has(t.project) ? t.project : '') : 'all'
       if (!groups.has(key)) groups.set(key, [])
@@ -389,15 +411,83 @@ export struct Threads {
     }
   }
 
-  /** 共享点击菜单、右键和长按菜单。 */
+  /** 运行中和等待操作时禁止标记搞定，已有标记随时可撤销。 */
+  private canSettle(t: Thread): boolean {
+    return !!t.settled || (t.status !== 'running' && t.status !== 'waiting')
+  }
+
+  /** 从当前行取工作树，普通会话沿用所属项目的工作目录。 */
+  private threadPath(t: Thread): string {
+    return t.worktreePath || this.vm.shell.projects.find(project => project.id === t.project)?.cwd || ''
+  }
+
+  /** 只复制选中的字段，选完收回当前行。 */
+  private copyField(value: string): void {
+    this.listScroller.closeAllSwipeActions()
+    copyLocalText(this.getUIContext(), value)
+  }
+
+  /** 主机没有提供分支或路径时保留菜单项并置灰。 */
+  @Builder
+  private copyMenu(t: Thread) {
+    Menu() {
+      MenuItem({ content: '会话 ID' }).onClick(() => this.copyField(t.id))
+      MenuItem({ content: '分支' }).enabled(!!t.branch).onClick(() => this.copyField(t.branch ?? ''))
+      MenuItem({ content: '路径' }).enabled(!!this.threadPath(t)).onClick(() => this.copyField(this.threadPath(t)))
+    }
+  }
+
+  /** 右滑只露出图钉，点击才同步置顶状态。 */
+  @Builder
+  private pinAction(t: Thread) {
+    Row() {
+      Button({ type: ButtonType.Circle }) {
+        SymbolGlyph(t.pinned ? $r('sys.symbol.pin_slash') : $r('sys.symbol.pin_fill'))
+          .fontSize(20).fontColor([$r('app.color.blue')])
+      }.width(42).height(42).backgroundColor($r('app.color.tint'))
+        .accessibilityText(t.pinned ? '取消置顶' : '置顶').enabled(!this.busy)
+        .onClick(() => {
+          this.listScroller.closeAllSwipeActions()
+          this.manage(t.id, t.pinned ? 'unpin' : 'pin')
+        })
+    }.padding({ right: 9 })
+  }
+
+  /** 左滑从内到外依次为复制、搞定，已搞定时可撤销。 */
+  @Builder
+  private threadActions(t: Thread) {
+    Row({ space: 8 }) {
+      Button({ type: ButtonType.Circle }) {
+        SymbolGlyph($r('sys.symbol.doc_text_on_doc_text')).fontSize(20).fontColor([$r('app.color.text')])
+      }.width(42).height(42).backgroundColor($r('app.color.panel'))
+        .accessibilityText('复制会话信息').bindMenu(this.copyMenu(t))
+      Button({ type: ButtonType.Circle }) {
+        SymbolGlyph(t.settled ? $r('sys.symbol.arrow_counterclockwise') : $r('sys.symbol.checkmark'))
+          .fontSize(20).fontColor([$r('app.color.green')])
+      }.width(42).height(42).backgroundColor($r('app.color.success'))
+        .accessibilityText(t.settled ? '撤销搞定' : '搞定').enabled(!this.busy && this.canSettle(t))
+        .onClick(() => {
+          this.listScroller.closeAllSwipeActions()
+          this.manage(t.id, t.settled ? 'unsettle' : 'settle')
+        })
+    }.padding({ left: 9 })
+  }
+
+  /** 分组标题、批量选择和归档列表保留原手势，滑到底也不自动执行操作。 */
+  private swipeOptions(t?: Thread): SwipeActionOptions {
+    if (!t || t.archived || this.batch) return {}
+    return {
+      start: () => { this.pinAction(t) },
+      end: () => { this.threadActions(t) },
+      edgeEffect: SwipeEdgeEffect.None
+    }
+  }
+
+  /** 长按与右键共用管理菜单，侧滑操作不在这里重复展示。 */
   @Builder
   private actions(t: Thread) {
     Menu() {
       if (!t.archived) {
-        MenuItem({ content: t.settled ? '撤销搞定' : '搞定' })
-          .enabled(!!t.settled || (t.status !== 'running' && t.status !== 'waiting'))
-          .onClick(() => this.manage(t.id, t.settled ? 'unsettle' : 'settle'))
-        MenuItem({ content: t.pinned ? '取消置顶' : '置顶' }).onClick(() => this.manage(t.id, t.pinned ? 'unpin' : 'pin'))
         MenuItem({ content: '重命名' }).onClick(() => {
           this.renaming = t.id
           this.newTitle = t.title
@@ -410,12 +500,17 @@ export struct Threads {
     }
   }
 
-  /** 订阅移除了正在筛选的项目时，返回全部项目，保留原搜索词和会话状态。 */
-  @Monitor('vm.shell')
-  private checkProject(): void {
+  /** 项目被移除、会话搞定或取消置顶时，不批量操作已隐藏的条目。 */
+  @Monitor('vm.shell', 'latest')
+  private checkSelection(): void {
     if (this.projectFilter && !this.projectNames.has(this.projectFilter)) {
       this.projectFilter = undefined
       this.selected = []
+    }
+    if (this.batch && (this.latest || this.filter === PINNED_FILTER) && this.selected.length) {
+      const visible = new Set(this.rows.map(row => row.id))
+      const remaining = this.selected.filter(id => visible.has(id))
+      if (remaining.length !== this.selected.length) this.selected = remaining
     }
   }
 
@@ -476,7 +571,7 @@ export struct Threads {
     if (this.rows.length) this.listScroller.scrollEdge(Edge.Top)
     this.projectFilter = id
     this.selected = []
-    if (id !== undefined && !this.latest) {
+    if (id !== undefined && !this.latest && this.filter !== PINNED_FILTER) {
       this.folded = this.folded.filter(key => key !== 'group-pinned' && key !== 'group-' + (this.vm.byProject ? id : 'all'))
     }
   }
@@ -573,6 +668,33 @@ export struct Threads {
       })
   }
 
+  /** 仅在按项目分组的「全部项目」入口提供批量展开和收起。 */
+  @Computed
+  get canFoldProjects(): boolean {
+    return !this.latest && this.vm.byProject && this.projectFilter === undefined && this.filter !== PINNED_FILTER
+  }
+
+  /** 「已置顶」和「无项目」跟随所有项目一起展开或收起，保留非分组模式的折叠状态。 */
+  private setProjectsFolded(fold: boolean): void {
+    this.projectMenuOpen = false
+    if (!this.canFoldProjects) return
+    const next = this.folded.filter(key => key === 'group-all')
+    if (fold) {
+      next.push('group-pinned', 'group-')
+      for (const id of this.projectNames.keys()) next.push('group-' + id)
+    }
+    this.folded = next
+  }
+
+  /** 与项目筛选共用锚点，不改变搜索词、状态筛选和置顶设置。 */
+  @Builder
+  private projectGroupMenu() {
+    Menu() {
+      MenuItem({ content: '展开所有项目' }).onClick(() => this.setProjectsFolded(false))
+      MenuItem({ content: '收起所有项目' }).onClick(() => this.setProjectsFolded(true))
+    }
+  }
+
   /** 当前项目保留原来的选择、计数和单独清除操作。 */
   @Builder
   private projectChip() {
@@ -583,10 +705,25 @@ export struct Threads {
         Text(String(this.projectCount(this.projectFilter))).fontSize(11).fontColor($r('app.color.muted')).maxLines(1)
         SymbolGlyph($r('sys.symbol.chevron_down')).fontSize(10).fontColor([$r('app.color.blue')])
       }.height(30).padding({ left: 10, right: this.projectFilter === undefined ? 10 : 1 })
-        .accessibilityDescription('筛选项目').onClick(() => {
+        .accessibilityDescription(this.canFoldProjects ? '筛选项目，长按或右键展开或收起所有项目' : '筛选项目')
+        .onClick(() => {
+          if (this.projectMenuOpen) return
           this.projectQuery = ''
           this.projectSheetOpen = true
         }).bindSheet(this.projectSheetOpen, this.projectPicker(), this.projectSheetOptions())
+        .bindMenu(this.projectMenuOpen, this.projectGroupMenu(), {
+          placement: Placement.BottomLeft,
+          onDisappear: () => { this.projectMenuOpen = false }
+        })
+        .gesture(LongPressGesture({ repeat: false }).onAction(() => {
+          if (this.canFoldProjects) this.projectMenuOpen = true
+        }))
+        .onMouse((event: MouseEvent) => {
+          if (this.canFoldProjects && event.button === MouseButton.Right && event.action === MouseAction.Press) {
+            this.projectMenuOpen = true
+            event.stopPropagation()
+          }
+        })
       if (this.projectFilter !== undefined) {
         Button({ type: ButtonType.Circle }) {
           SymbolGlyph($r('sys.symbol.xmark')).fontSize(12).fontColor([$r('app.color.muted')])
@@ -599,9 +736,14 @@ export struct Threads {
   /** 同一状态再次点选即取消。窄栏可横向滚动，完整项目面板随时可用。 */
   @Builder
   private stateChip(index: number) {
-    Text(THREAD_FILTERS[index] + ' · ' + this.stateCounts[index]).fontSize(12).maxLines(1)
-      .fontColor(this.filter === index ? $r('app.color.blue') : $r('app.color.muted'))
-      .height(32).padding({ left: 10, right: 10 }).borderRadius(16)
+    Row({ space: 4 }) {
+      if (index === PINNED_FILTER) {
+        SymbolGlyph($r('sys.symbol.pin_fill')).fontSize(13)
+          .fontColor([this.filter === index ? $r('app.color.blue') : $r('app.color.muted')])
+      }
+      Text(THREAD_FILTERS[index] + ' · ' + this.stateCounts[index]).fontSize(12).maxLines(1)
+        .fontColor(this.filter === index ? $r('app.color.blue') : $r('app.color.muted'))
+    }.height(32).padding({ left: 10, right: 10 }).borderRadius(16).accessibilityGroup(true)
       .border({ width: 0.8, color: this.filter === index ? $r('app.color.blueLine') : $r('app.color.glassRim') })
       .accessibilitySelected(this.filter === index).onClick(() => this.changeFilter(this.filter === index ? 0 : index))
   }
@@ -613,6 +755,7 @@ export struct Threads {
       Row({ space: 6 }) {
         this.projectChip()
         if (!this.archive && !this.batch) {
+          this.stateChip(PINNED_FILTER)
           this.stateChip(1)
           this.stateChip(2)
         }
@@ -875,7 +1018,7 @@ export struct Threads {
           .height(19).borderRadius(10).backgroundColor($r('app.color.tile'))
       }
       Row({ space: 4 }) {
-        AgentIcon({ mark: t.agent })
+        AgentIcon({ mark: t.agent, badgeFirst: true })
         Text(t.selection.model || '默认模型').fontSize(11).fontColor($r('app.color.hint')).maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1)
       }.layoutWeight(1).justifyContent(FlexAlign.End).accessibilityGroup(true)
@@ -979,10 +1122,12 @@ export struct Threads {
               .fontSize(32).fontColor([$r('app.color.blue')])
           }.height(70).width(70).borderRadius(24).backgroundColor($r('app.color.tint'))
             .border({ width: 0.6, color: $r('app.color.blueLine') })
-          Text(this.projectFilter !== undefined || this.query || this.archive || this.filter ? '没有匹配的会话' : '还没有会话')
+          Text(this.projectFilter !== undefined || this.query || this.archive || this.filter ? '没有匹配的会话' :
+            this.latest && this.listThreads.length ? '会话都已搞定' : '还没有会话')
             .fontColor($r('app.color.text')).fontWeight(FontWeight.Medium).fontSize(17)
           if (this.projectFilter === undefined && !this.query && !this.archive && !this.filter) {
-            Text('选择电脑上的项目，或直接提问').fontSize(13).fontColor($r('app.color.hint'))
+            Text(this.latest && this.listThreads.length ? '可在筛选菜单中查看「已搞定」' : '选择电脑上的项目，或直接提问')
+              .fontSize(13).fontColor($r('app.color.hint'))
             Chip({ label: '＋ 新建会话', heightValue: 40, active: true, action: () => this.vm.overlay = 'project' })
           } else {
             Chip({ label: '显示全部会话', action: () => {
@@ -1013,7 +1158,7 @@ export struct Threads {
                   this.folded = this.folded.includes(id) ? this.folded.filter(k => k !== id) : this.folded.concat(id)
                 })
               }
-            }
+            }.swipeAction(this.swipeOptions(row.item.thread))
           }).key((row: RowItem) => row.key(this.useActivityTime)).virtualScroll({ reusable: false })
           ListItem() { this.listEnd() }
         }.width('100%').layoutWeight(1).scrollBar(BarState.Off)

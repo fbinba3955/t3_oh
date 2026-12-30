@@ -1,5 +1,22 @@
 import { pasteboard } from '@kit.BasicServicesKit'
+import { UIContext } from '@kit.ArkUI'
 import { TextPart } from './Markdown'
+
+/** 消息和会话信息均按原文复制，仅允许本机读取。 */
+export async function copyLocalText(context: UIContext, source: string): Promise<void> {
+  if (!source) return
+  const prompt = context.getPromptAction()
+  try {
+    const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, source)
+    const property = data.getProperty()
+    property.shareOption = pasteboard.ShareOption.LOCALDEVICE
+    data.setProperty(property)
+    await pasteboard.getSystemPasteboard().setData(data)
+    prompt.showToast({ message: '已复制' })
+  } catch {
+    prompt.showToast({ message: '复制失败，请重试' })
+  }
+}
 
 /** 整条消息与代码块共用复制入口，只写入用户主动选择的原文。 */
 @ComponentV2
@@ -7,27 +24,12 @@ export struct CopyButton {
   @Param @Require source: string
   @Param label: string = '复制整条消息'
 
-  /** 保留 Markdown、空格和换行，剪贴板只允许本机读取。 */
-  private async copyText(): Promise<void> {
-    const prompt = this.getUIContext().getPromptAction()
-    try {
-      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, this.source)
-      const property = data.getProperty()
-      property.shareOption = pasteboard.ShareOption.LOCALDEVICE
-      data.setProperty(property)
-      await pasteboard.getSystemPasteboard().setData(data)
-      prompt.showToast({ message: '已复制' })
-    } catch {
-      prompt.showToast({ message: '复制失败，请重试' })
-    }
-  }
-
   /** 使用鸿蒙系统复制图标，按钮保留比图标更大的触控区域。 */
   build() {
     Button({ type: ButtonType.Circle }) {
       SymbolGlyph($r('sys.symbol.doc_text_on_doc_text')).fontSize(15).fontColor([$r('app.color.hint')])
     }.width(29).height(29).backgroundColor(Color.Transparent).accessibilityText(this.label)
-      .enabled(this.source.length > 0).onClick(() => this.copyText())
+      .enabled(this.source.length > 0).onClick(() => copyLocalText(this.getUIContext(), this.source))
   }
 }
 

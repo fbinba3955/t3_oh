@@ -23,6 +23,7 @@ interface SessionHost extends Host {
   expiresAt?: number
   // 主机描述中的真实名称，仅在环境标识校验通过后提供给首页。
   verifiedLabel?: string
+  serverVersion?: string
 }
 
 /** 同一条连接上的普通请求与流式订阅都用 Effect RPC 的请求编号关联。 */
@@ -235,6 +236,12 @@ export class Transport {
     handler('online', '', this.host?.verifiedLabel)
   }
 
+  /** 仅在已完成握手的连接中读取版本，老主机缺少字段时由界面显示未知。 */
+  get serverVersion(): string {
+    const version = this.host?.serverVersion
+    return this.ready && typeof version === 'string' ? version.trim().slice(0, 80) : ''
+  }
+
   /** 只返回已校验的主机地址，用于云端列表尚未返回时测速。 */
   get endpoint(): string {
     return this.ready ? this.host?.url ?? '' : ''
@@ -289,7 +296,7 @@ export class Transport {
       throw new ConnectionError('主机未返回绑定当前设备的授权', 0, false)
     }
     return { ...host, url: base, token: access.access_token, expiresAt: Date.now() + access.expires_in * 1000,
-      verifiedLabel: typeof info.label === 'string' ? info.label.trim() : undefined }
+      serverVersion: info.serverVersion, verifiedLabel: typeof info.label === 'string' ? info.label.trim() : undefined }
   }
 
   /** 在到期前重新向中继申请会话，网络暂时不可用时保留仍有效的连接。 */
@@ -324,8 +331,12 @@ export class Transport {
     const reuse = target.cloud && (target.expiresAt ?? 0) > Date.now() + 60000
     this.onStatus('connecting', this.retryCount ? '正在重新连接' : '正在连接')
     try {
-      const host = target.cloud && !reuse ? await this.authorizeCloud(target, gen) : target
-      if (!host.cloud || reuse) await describe(host.url, host.id)
+      let host: SessionHost
+      if (target.cloud && !reuse) host = await this.authorizeCloud(target, gen)
+      else {
+        const info = await describe(target.url, target.id)
+        host = { ...target, serverVersion: info.serverVersion }
+      }
       if (gen !== this.generation) return
       this.host = host
       const session = await request(host.url, '/api/auth/session', host.token, false, undefined, host.cloud)

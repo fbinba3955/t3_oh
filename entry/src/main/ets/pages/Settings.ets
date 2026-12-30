@@ -205,6 +205,10 @@ export struct Settings {
               Text(this.connectionLabel()).fontSize(13).layoutWeight(1)
                 .fontColor(this.vm.status === 'online' ? $r('app.color.green') : $r('app.color.orange'))
             }.width('100%')
+            if (this.vm.current) {
+              Text(this.vm.hostVersion(this.vm.current.id)).fontSize(12).fontColor($r('app.color.muted'))
+                .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
           }.alignItems(HorizontalAlign.Start).layoutWeight(1)
         }.width('100%')
         if (this.vm.reason && this.vm.status !== 'connecting' && this.vm.status !== 'online') {
@@ -305,6 +309,30 @@ export struct Settings {
       Text('主机提供建议时，在空输入框内显示。长按或右键填入，单击正常输入。')
         .fontSize(12).lineHeight(18).fontColor($r('app.color.muted')).width('100%')
         .padding({ left: 43, right: 6, bottom: 12 })
+    }.panel()
+    GroupLabel({ title: '代码差异', note: '本机偏好' })
+    Column() {
+      Row({ space: 11 }) {
+        Stack() {
+          SymbolGlyph($r('sys.symbol.code')).fontSize(19).fontColor([$r('app.color.muted')])
+        }.width(32).height(32)
+        Text('空白变化').fontSize(15).fontColor($r('app.color.text')).layoutWeight(1)
+        Select([{ value: '跟随主机' }, { value: '忽略空白' }, { value: '显示空白' }])
+          .selected(this.vm.diffWhitespace === 'ignore' ? 1 : this.vm.diffWhitespace === 'show' ? 2 : 0)
+          .value(this.vm.diffWhitespace === 'ignore' ? '忽略空白' : this.vm.diffWhitespace === 'show' ? '显示空白' : '跟随主机')
+          .font({ size: 13 }).fontColor($r('app.color.text')).backgroundColor($r('app.color.chip'))
+          .onSelect((index: number) => this.vm.setDiffWhitespace(['host', 'ignore', 'show'][index]))
+      }.width('100%').constraintSize({ minHeight: 52 })
+      this.line()
+      this.switchLine($r('sys.symbol.folder'), '默认折叠差异文件', () => this.vm.foldDiff, (on: boolean) => {
+        this.vm.foldDiff = on
+        this.vm.store.put('foldDiff', on ? '1' : '0')
+      })
+      this.line()
+      this.switchLine($r('sys.symbol.code'), '彩色标记增删行', () => this.vm.colorDiff, (on: boolean) => {
+        this.vm.colorDiff = on
+        this.vm.store.put('colorDiff', on ? '1' : '0')
+      })
     }.panel()
     GroupLabel({ title: '底栏显示', note: '会话和设置始终显示' })
     Column() {

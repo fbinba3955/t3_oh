@@ -5,6 +5,7 @@ export interface TextPart {
   path?: string
   line?: number
   threadId?: string
+  bareThread?: boolean
   environmentId?: string
 }
 
@@ -63,6 +64,25 @@ function filePart(label: string, target: string, explicit: boolean): TextPart | 
   return { kind: 'file', text: label, path, line: position ? Math.max(1, Number(position[1])) : 1 }
 }
 
+/** 仅在普通正文里查找裸会话地址，标点留在原文中，反引号、带标签链接与网址由外层处理。 */
+function appendPlain(parts: TextPart[], text: string): void {
+  const token = /(?:^|[\s([{<（，。；：“、【"'：,:;\u4e00-\u9fa5])(t3-thread:\/\/v2\/[\w.~:%-]+\/[\w.~:%-]*[\w~%-])(?=$|[\s)\]}>），。；：、！”？】"',;!]|[.?]+(?:\s|$))/gi
+  let from = 0
+  let match: RegExpExecArray | null
+  while ((match = token.exec(text)) !== null) {
+    const value = match[1]
+    if (/%(?![\da-f]{2})/i.test(value)) continue
+    const link = threadPart(value, value)
+    if (!link) continue
+    const start = token.lastIndex - value.length
+    if (start > from) parts.push({ kind: 'plain', text: text.slice(from, start) })
+    link.bareThread = true
+    parts.push(link)
+    from = token.lastIndex
+  }
+  if (from < text.length) parts.push({ kind: 'plain', text: text.slice(from) })
+}
+
 /** 识别行内格式和带行号的裸路径。网址整体保留，避免将其中的路径误认为项目文件。 */
 function inline(source: string): TextPart[] {
   const parts: TextPart[] = []
@@ -73,7 +93,7 @@ function inline(source: string): TextPart[] {
     // 裸引用前的空白或标点仍属于上文。
     const value = match[8] || match[0]
     const start = token.lastIndex - value.length
-    if (start > from) parts.push({ kind: 'plain', text: source.slice(from, start) })
+    if (start > from) appendPlain(parts, source.slice(from, start))
     if (match[1]) {
       parts.push(filePart(match[1], match[1], false) || { kind: 'inline', text: match[1] })
     } else if (match[2]) {
@@ -92,7 +112,7 @@ function inline(source: string): TextPart[] {
     }
     from = token.lastIndex
   }
-  if (from < source.length) parts.push({ kind: 'plain', text: source.slice(from) })
+  if (from < source.length) appendPlain(parts, source.slice(from))
   return parts
 }
 

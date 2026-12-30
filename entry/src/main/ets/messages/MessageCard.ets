@@ -169,7 +169,8 @@ export struct MessageCard {
   @Builder
   private markdown() {
     MarkdownBody({
-      messageId: this.item.id, source: this.item.text, fontSizeValue: this.fontSizeValue,
+      messageId: this.item.id, source: this.item.text, streaming: this.item.streaming === true,
+      fontSizeValue: this.fontSizeValue,
       onFile: (path: string, line: number) => this.onFile(path, line),
       onThreadLink: (id: string, environmentId: string) => this.onThreadLink(id, environmentId)
     })

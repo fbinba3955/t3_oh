@@ -185,19 +185,21 @@ async function appendPatch(rows: DiffRow[], patch: string, prefix: string): Prom
 
 /** “本轮”对比相邻检查点，“累计”从会话起点到所选轮次，“工作区”展示当前未提交改动。 */
 export async function readDiff(client: Transport, threadId: string, cwd: string, scope: number,
-  toTurnCount: number): Promise<DiffRow[]> {
+  toTurnCount: number, whitespace: string): Promise<DiffRow[]> {
+  // 跟随主机时省略字段，显式显示空白时必须传 false。
+  const options = whitespace === 'ignore' || whitespace === 'show' ? { ignoreWhitespace: whitespace === 'ignore' } : {}
   const rows: DiffRow[] = []
   if (scope === 2) {
     const preview: { sources: { diff: string; truncated: boolean }[] } = await client.rpc('review.getDiffPreview',
-      { cwd, sourceKind: 'working-tree' })
+      { cwd, sourceKind: 'working-tree', ...options })
     for (const source of preview.sources) {
       await appendPatch(rows, source.diff + (source.truncated ? '\n\n[truncated]' : ''), '')
     }
     return rows
   }
   const data: Changes = scope === 0 && toTurnCount > 1 ?
-    await client.rpc('orchestration.getTurnDiff', { threadId, fromTurnCount: toTurnCount - 1, toTurnCount }) :
-    await client.rpc('orchestration.getFullThreadDiff', { threadId, toTurnCount })
+    await client.rpc('orchestration.getTurnDiff', { threadId, fromTurnCount: toTurnCount - 1, toTurnCount, ...options }) :
+    await client.rpc('orchestration.getFullThreadDiff', { threadId, toTurnCount, ...options })
   await appendPatch(rows, data.diff, '')
   for (const repo of data.repositories ?? []) {
     await appendPatch(rows, repo.diff, repo.relativePath ? repo.relativePath + '/' : '')

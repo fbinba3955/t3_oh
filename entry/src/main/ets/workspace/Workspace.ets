@@ -2,6 +2,7 @@ import { common } from '@kit.AbilityKit'
 import { picker } from '@kit.CoreFileKit'
 import { taskpool } from '@kit.ArkTS'
 import { downloadWorkspaceAsset } from './Download'
+import { Client } from '../model/Client'
 import { Transport } from '../protocol/Transport'
 import { DiffRow, FileEntry, Quota, readDirectory, readDiff, fileDownloadUrl, readFile, readQuota, readTurns, watchGit } from './WorkspaceData'
 import { ChatAttachment } from '../attachments/Upload'
@@ -12,6 +13,7 @@ import { IconBtn } from '../components/Shared'
 /** 独立工作区。手机和折叠屏以全页打开，平板可嵌入会话右侧。 */
 @ComponentV2
 export struct Workspace {
+  @Param @Require vm: Client
   @Param transport: Transport | null = null
   @Param threadId: string = ''
   @Param cwd: string = ''
@@ -36,7 +38,14 @@ export struct Workspace {
   @Local private notice: string = ''
   @Local private turns: number[] = []
   @Local private turn: number = 0
+  // 保留主机原始补丁，折叠仅影响列表的可见行，不重新编号。
+  private patch: DiffRow[] = []
   @Local private rows: DiffRow[] = []
+  @Local private folded: Set<string> = new Set()
+  @Local private changingWhitespace: boolean = false
+  private diffScroller: Scroller = new Scroller()
+  private firstRow: number = 0
+  private rowRevision: number = 0
   // 只统计主机实际返回的 Diff，不将工作区的未提交数量当作本轮文件数。
   @Local private changedFiles: number = 0
   @Local private added: number = 0
@@ -184,13 +193,26 @@ export struct Workspace {
         return
       }
     }
-    const changes = await readDiff(client, this.threadId, this.cwd, this.scope, this.turn)
+    const changes = await readDiff(client, this.threadId, this.cwd, this.scope, this.turn, this.vm.diffWhitespace)
     if (epoch !== this.epoch) return
+    this.applyPatch(changes, false)
+  }
+
+  /** 统计始终覆盖完整补丁。切换空白策略时沿用已经手动展开和折叠的文件。 */
+  private applyPatch(changes: DiffRow[], keep: boolean): void {
+    const folded = new Set<string>()
+    const existing = new Set<string>()
+    if (keep) {
+      for (const row of this.patch) {
+        if (row.kind === 'file') existing.add(row.path)
+      }
+    }
     let count = 0
     let added = 0
     let removed = 0
     for (const change of changes) {
       if (change.kind !== 'file') continue
+      if (existing.has(change.path) ? this.folded.has(change.path) : this.vm.foldDiff) folded.add(change.path)
       count++
       added += change.additions
       removed += change.deletions
@@ -198,8 +220,65 @@ export struct Workspace {
     this.changedFiles = count
     this.added = added
     this.removed = removed
-    this.rows = changes
-    if (changes.length === 0) this.notice = this.rangeName + '没有代码改动'
+    this.patch = changes
+    this.notice = changes.length ? '' : this.rangeName + '没有代码改动'
+    this.showFiles(folded, keep)
+  }
+
+  /** 选中项仅对原列表位置有效，重排前撤销。优先回到同文件的原行，否则定位文件头。 */
+  private showFiles(folded: Set<string>, keep: boolean): void {
+    const anchor = keep ? this.rows[this.firstRow] : undefined
+    this.selected = -1
+    this.folded = folded
+    const revision = ++this.rowRevision
+    this.rows = folded.size ? this.patch.filter(row => row.kind === 'file' || !folded.has(row.path)) : this.patch
+    if (!anchor || !this.rows.length) return
+    let index = this.rows.findIndex(row => row.path === anchor.path && row.kind === anchor.kind &&
+      row.number === anchor.number && row.text === anchor.text)
+    if (index < 0) index = this.rows.findIndex(row => row.kind === 'file' && row.path === anchor.path)
+    const target = index < 0 ? Math.min(this.firstRow, this.rows.length - 1) : index
+    const epoch = this.epoch
+    setTimeout(() => {
+      if (epoch === this.epoch && revision === this.rowRevision) {
+        this.diffScroller.scrollToIndex(target, false, ScrollAlign.START)
+      }
+    }, 16)
+  }
+
+  /** 单文件切换只更新本次打开的折叠状态。 */
+  private toggleFile(path: string): void {
+    const folded = new Set(this.folded)
+    if (folded.has(path)) folded.delete(path)
+    else folded.add(path)
+    this.showFiles(folded, true)
+  }
+
+  /** 先取新补丁再提交偏好。失败保持旧模式和内容，切换环境、轮次后忽略旧响应。 */
+  private async changeWhitespace(mode: string): Promise<void> {
+    const client = this.transport
+    if (!client || this.tab !== 0 || this.status !== 'online' || this.busy || this.changingWhitespace ||
+      mode === this.vm.diffWhitespace) return
+    if (this.scope === 2 ? !this.cwd : !this.turn) {
+      this.vm.setDiffWhitespace(mode)
+      return
+    }
+    const epoch = this.epoch
+    this.changingWhitespace = true
+    this.selected = -1
+    try {
+      const changes = await readDiff(client, this.threadId, this.cwd, this.scope, this.turn, mode)
+      if (epoch !== this.epoch) return
+      this.vm.setDiffWhitespace(mode)
+      this.error = ''
+      this.applyPatch(changes, true)
+    } catch {
+      if (epoch === this.epoch) {
+        if (this.error) this.error = '空白设置未生效，请重新加载差异'
+        else this.notice = '空白设置未生效，已保留原有差异'
+      }
+    } finally {
+      if (epoch === this.epoch) this.changingWhitespace = false
+    }
   }
 
   /** 返回目录时保留原搜索词；从消息链接打开文件时自动定位。 */
@@ -233,6 +312,9 @@ export struct Workspace {
     this.error = ''
     this.notice = ''
     this.selected = -1
+    this.changingWhitespace = false
+    this.firstRow = 0
+    this.patch = []
     this.rows = []
     this.lines = []
     this.entries = []
@@ -418,6 +500,28 @@ export struct Workspace {
     }.width('100%').justifyContent(FlexAlign.Center)
   }
 
+  /** 空白策略作用于工作区、本轮和累计三种范围。 */
+  @Builder
+  private whitespaceOption(mode: string, title: string) {
+    MenuItem({ content: title, labelInfo: this.vm.diffWhitespace === mode ? '✓' : '' })
+      .contentFont({ weight: this.vm.diffWhitespace === mode ? FontWeight.Bold : FontWeight.Regular })
+      .labelFont({ weight: this.vm.diffWhitespace === mode ? FontWeight.Bold : FontWeight.Regular })
+      .accessibilitySelected(this.vm.diffWhitespace === mode)
+      .onClick(() => this.changeWhitespace(mode))
+  }
+
+  /** 在工作区直接调整空白策略，无需退出当前会话。 */
+  @Builder
+  private diffMenu() {
+    Menu() {
+      MenuItemGroup({ header: '空白变化' }) {
+        this.whitespaceOption('host', '跟随主机')
+        this.whitespaceOption('ignore', '忽略空白')
+        this.whitespaceOption('show', '显示空白')
+      }
+    }
+  }
+
   /** 返回和刷新放在标题两侧，网页页签由预览自身处理刷新。 */
   @Builder
   private header() {
@@ -432,6 +536,16 @@ export struct Workspace {
           this.gitStatus()
         }
       }.layoutWeight(1)
+      if (this.tab === 0) {
+        if (this.changingWhitespace) {
+          LoadingProgress().width(30).height(30).color($r('app.color.muted'))
+        } else {
+          Row() {
+            SymbolGlyph($r('sys.symbol.ellipsis_circle')).fontSize(20).fontColor([$r('app.color.text')])
+          }.width(34).height(34).justifyContent(FlexAlign.Center).accessibilityText('差异显示设置')
+            .enabled(!this.busy && this.status === 'online').bindMenu(this.diffMenu(), { placement: Placement.BottomRight })
+        }
+      }
       if (this.tab !== 2) {
         IconBtn({ icon: $r('sys.symbol.arrow_clockwise'), label: '刷新', diameter: this.compact ? 34 : 38,
           action: () => {
@@ -483,7 +597,8 @@ export struct Workspace {
   private diffRow(row: DiffRow, index: number) {
     if (row.kind === 'file') {
       Row({ space: 6 }) {
-        SymbolGlyph($r('sys.symbol.doc_text')).fontSize(16).fontColor([$r('app.color.muted')])
+        SymbolGlyph(this.folded.has(row.path) ? $r('sys.symbol.chevron_right') : $r('sys.symbol.chevron_down'))
+          .fontSize(13).fontColor([$r('app.color.muted')])
         Column({ space: 2 }) {
           Text(row.path).fontSize(13).fontColor($r('app.color.text')).fontWeight(FontWeight.Bold)
             .wordBreak(WordBreak.BREAK_ALL)
@@ -494,6 +609,8 @@ export struct Workspace {
         Text('+' + row.additions).fontSize(12).fontColor($r('app.color.green'))
         Text('−' + row.deletions).fontSize(12).fontColor($r('app.color.red'))
       }.width('100%').padding(12).backgroundColor($r('app.color.panel'))
+        .accessibilityText((this.folded.has(row.path) ? '展开 ' : '折叠 ') + row.path)
+        .onClick(() => this.toggleFile(row.path))
     } else {
       Row({ space: 6 }) {
         if (row.number > 0) {
@@ -501,15 +618,17 @@ export struct Workspace {
             .fontFamily('monospace').constraintSize({ minWidth: 25 }).textAlign(TextAlign.End)
         }
         Text(row.text).fontSize(12).lineHeight(19).fontFamily('monospace').layoutWeight(1)
-          .fontColor(row.kind === 'add' ? $r('app.color.green') : row.kind === 'del' ? $r('app.color.red') :
-            row.kind === 'hunk' ? $r('app.color.muted') : $r('app.color.text'))
+          .fontColor(row.kind === 'hunk' ? $r('app.color.muted') :
+            this.vm.colorDiff && row.kind === 'add' ? $r('app.color.green') :
+            this.vm.colorDiff && row.kind === 'del' ? $r('app.color.red') : $r('app.color.text'))
           .wordBreak(WordBreak.BREAK_ALL)
       }.width('100%').alignItems(VerticalAlign.Top).padding({ left: 6, right: 6, top: 4, bottom: 4 })
-        .backgroundColor(row.kind === 'add' ? $r('app.color.success') : row.kind === 'del' ? $r('app.color.dangerBg') :
-          row.kind === 'hunk' ? $r('app.color.tile') : Color.Transparent)
+        .backgroundColor(row.kind === 'hunk' ? $r('app.color.tile') :
+          this.vm.colorDiff && row.kind === 'add' ? $r('app.color.success') :
+          this.vm.colorDiff && row.kind === 'del' ? $r('app.color.dangerBg') : Color.Transparent)
         .border({ width: 1, color: this.selected === index ? $r('app.color.blue') : Color.Transparent })
         .onClick(() => {
-          if (!row.number || !this.threadId) return
+          if (!row.number || !this.threadId || this.changingWhitespace) return
           if (this.drawer) {
             // 删除行只有旧文件的行号，沿用带原文和轮次的引用，避免跳到新文件的错误位置。
             if (row.kind === 'del') {
@@ -528,15 +647,16 @@ export struct Workspace {
   /** 差异行和反馈入口共用当前选中行，滚动不丢定位。 */
   @Builder
   private diffList() {
-    List() {
+    List({ scroller: this.diffScroller }) {
       Repeat<DiffRow>(this.rows)
         .each((row: RepeatItem<DiffRow>) => {
           ListItem() { this.diffRow(row.item, row.index) }
         })
-        .key((row: DiffRow, index: number): string => this.epoch + ':' + index)
+        .key((row: DiffRow, index: number): string => this.rowRevision + ':' + index)
         .virtualScroll({ reusable: false })
     }.width('100%').layoutWeight(1).borderRadius(16).backgroundColor($r('app.color.code')).clip(true)
       .border({ width: 0.5, color: $r('app.color.line') })
+      .onScrollIndex((start: number) => { this.firstRow = Math.max(0, start) })
     if (this.selected >= 0 && this.selected < this.rows.length) {
       Row({ space: 6 }) {
         SymbolGlyph($r('sys.symbol.message')).fontSize(18).fontColor([$r('app.color.blue')])
@@ -815,7 +935,8 @@ export struct Workspace {
           Button('重新加载').height(36).fontSize(14).backgroundColor($r('app.color.brand')).onClick(() => this.load())
         }.layoutWeight(1).width('100%').justifyContent(FlexAlign.Center)
       } else {
-        if (this.notice && this.tab === 1 && (this.lines.length > 0 || this.entries.length > 0)) {
+        if (this.notice && ((this.tab === 0 && this.rows.length > 0) ||
+          (this.tab === 1 && (this.lines.length > 0 || this.entries.length > 0)))) {
           Row({ space: 6 }) {
             SymbolGlyph($r('sys.symbol.info_circle')).fontSize(15).fontColor([$r('app.color.info')])
             Text(this.notice).fontSize(13).fontColor($r('app.color.info')).layoutWeight(1)

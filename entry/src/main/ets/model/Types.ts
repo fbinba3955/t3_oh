@@ -127,11 +127,13 @@ export interface Question {
   required?: boolean
   allowCustomAnswer?: boolean
   minSelections?: number
+  maxSelections?: number
 }
 export interface Message {
   id: string
   role: string // user / assistant / tool / thinking / approval / question / plan / system
   text: string
+  streaming?: boolean
   title?: string
   command?: boolean
   // 工具卡按协议类型和状态呈现，不能从可能已本地化的标题判断。

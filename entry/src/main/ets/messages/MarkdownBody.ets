@@ -8,10 +8,13 @@ import { CodeBox } from './MessageText'
 export struct MarkdownBody {
   @Param @Require messageId: string
   @Param @Require source: string
+  @Param streaming: boolean = false
   @Param fontSizeValue: number = 16
   @Event onFile: (path: string, line: number) => void = () => {}
   @Event onThreadLink: (id: string, environmentId: string) => void = () => {}
   @Local private blocks: MarkdownBlock[] = []
+  // 流式正文末尾的地址尚可能继续追加，只有排版跟上且生成结束后才允许点击。
+  @Local private renderedLength: number = 0
   // 每个消息至多一个后台解析任务，解析期间收到的多帧合并到下一次。
   private parsing: boolean = false
   private visible: boolean = false
@@ -45,7 +48,10 @@ export struct MarkdownBody {
     this.parsing = true
     try {
       const blocks = await taskpool.execute(parseMessage, snapshot) as MarkdownBlock[]
-      if (this.visible && id === this.messageId && this.source.startsWith(snapshot)) this.blocks = blocks
+      if (this.visible && id === this.messageId && this.source.startsWith(snapshot)) {
+        this.renderedLength = snapshot.length
+        this.blocks = blocks
+      }
     } catch {
       // 后台任务不可用时保留完整原文及选择复制功能。
       if (this.visible && id === this.messageId) this.blocks = []
@@ -66,7 +72,9 @@ export struct MarkdownBody {
   private richText(parts: TextPart[], kind: string, level: number) {
     Text() {
       ForEach(parts, (part: TextPart) => {
-        if (part.kind === 'thread') {
+        if (part.bareThread && (this.streaming || this.renderedLength !== this.source.length)) {
+          Span(part.text)
+        } else if (part.kind === 'thread') {
           Span(part.text).fontColor($r('app.color.blue')).fontWeight(FontWeight.Medium)
             .textBackgroundStyle({ color: $r('app.color.tint'), radius: 5 })
             .accessibilityText('打开会话 ' + part.text)

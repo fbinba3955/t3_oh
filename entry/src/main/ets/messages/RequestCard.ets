@@ -49,6 +49,11 @@ class AnswerField {
     return q.required || this.selected.length ? q.minSelections ?? 1 : 0
   }
 
+  /** 重连后上限可能降低，保留已有选择，让用户决定取消哪些选项。 */
+  limit(): number | undefined {
+    return this.question.multi && !this.custom ? this.question.maxSelections : undefined
+  }
+
   /** 同一选项再次点击可取消，单选切换会替换上一项。 */
   choose(option: string): void {
     if (this.custom) {
@@ -74,13 +79,15 @@ class AnswerField {
     return value ? [value] : []
   }
 
-  /** 给题目补充可选状态与最少选择数。 */
+  /** 给题目补充可选状态和选择数量限制。 */
   hint(): string {
     let hint = this.question.secret ? '敏感信息' : !this.question.options.length ? '自由输入' :
       this.question.multi ? '多选' : '单选'
     if (this.question.multi && !this.custom && (this.question.minSelections ?? 0) > 1) {
       hint += (this.question.required ? ' · 至少选 ' : ' · 可空或至少选 ') + this.question.minSelections + ' 项'
     } else if (this.question.multi ? !this.question.required : this.question.required === false) hint += ' · 选填'
+    const limit = this.limit()
+    if (limit) hint += ' · 最多选 ' + limit + ' 项'
     return hint
   }
 }
@@ -170,6 +177,11 @@ export struct RequestCard {
           this.validation = prefix + field.question.text + (count > 1 ? '，请至少选择 ' + count + ' 项' : '，请先作答')
           return
         }
+        const limit = field.limit()
+        if (limit && values.length > limit) {
+          this.validation = field.question.text + '，最多选择 ' + limit + ' 项，请取消多余选项'
+          return
+        }
         answers[field.question.id] = field.custom && !field.question.secret ? values[0] ?? '' : values
       }
       json = JSON.stringify(answers)
@@ -212,8 +224,11 @@ export struct RequestCard {
     .enabled(!this.submitted && !this.busy && !this.item.cannotRespond)
     .onClick(() => {
       this.validation = ''
+      const limit = field.limit()
       if (custom) field.custom = !field.custom
-      else field.choose(option.value)
+      else if (limit && field.selected.length >= limit && !field.selected.includes(option.value)) {
+        this.validation = '最多选择 ' + limit + ' 项，请先取消已选项'
+      } else field.choose(option.value)
     })
   }
 

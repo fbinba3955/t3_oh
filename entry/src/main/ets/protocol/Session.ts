@@ -32,6 +32,11 @@ export class Session {
   private readonly archived = new Map<string, any>()
   // 每次重新连接都会使旧连接在途的请求失效。
   private epoch = 0
+  // 只跟踪运行中的编号，完成后串行补齐已缓存的会话，不创建详情订阅。
+  private running = new Set<string>()
+  // 每个会话只排队一次，队列上限与本机会话缓存容量一致。
+  private completed = new Map<string, string>()
+  private filling = false
   private shellSequence = 0
   private shellLog?: string
   private shellReady = false
@@ -57,7 +62,8 @@ export class Session {
   /** 业务层注入独立连接，切换主机时连同模型和订阅一起释放。 */
   constructor(private readonly transport: Transport, private readonly onShell: (value: Shell) => void,
     private readonly onDetail: (value: Detail) => void, private readonly onError: (reason: string) => void,
-    private readonly onRoutes: (endpoints: object[]) => void) {}
+    private readonly onRoutes: (endpoints: object[]) => void,
+    private readonly onCompleted: (id: string, read: () => Promise<Detail | undefined>) => Promise<void>) {}
 
   /** 切网时原连接可能已无响应，最多等待两秒再用之前学到的地址。 */
   async discoverRoutes(): Promise<object[] | undefined> {
@@ -85,7 +91,22 @@ export class Session {
     this.shellTimer = undefined
     const view = this.timeline
     if (view?.setActionablePlan(this.threads.get(view.id)?.hasActionableProposedPlan)) this.refreshDetail(view)
-    const threads = Array.from(this.threads.values()).map(row => this.models.thread(row))
+    // 在生成列表时同时检测完成事件，避免每帧额外遍历全部会话和归档。
+    const running = new Set<string>()
+    const threads = Array.from(this.threads.values()).map(row => {
+      const thread = this.models.thread(row)
+      if (thread.archived) return thread
+      const id = thread.id
+      if (thread.status === 'running' || thread.status === 'waiting') {
+        running.add(id)
+        this.completed.delete(id)
+      } else if (thread.status === 'idle' && thread.runStatus === 'completed' && this.running.has(id) &&
+        row.latestRunId && view?.id !== id && this.completed.size < 10) {
+        this.completed.set(id, row.latestRunId)
+      }
+      return thread
+    })
+    this.running = running
     for (const row of this.archived.values()) {
       if (!this.threads.has(row.id)) threads.push(this.models.thread(row))
     }
@@ -95,6 +116,40 @@ export class Session {
     })
     this.onShell({ projects, threads, models: this.models.choices,
       suggestionEpoch: this.promptSuggestionsEnabled ? this.epoch : undefined })
+    if (!this.filling && this.completed.size) this.fillCompleted()
+  }
+
+  /** 先由缓存层确认本机有旧详情，再取一次有限快照。单条失败保留原预览。 */
+  private async fillCompleted(): Promise<void> {
+    this.filling = true
+    try {
+      for (const [id, runId] of this.completed) {
+        this.completed.delete(id)
+        const row = this.threads.get(id)
+        const epoch = this.epoch
+        if (!row || row.status !== 'completed' || row.latestRunId !== runId || this.timeline?.id === id) continue
+        try {
+          await this.onCompleted(id, async () => {
+            if (epoch !== this.epoch || this.threads.get(id) !== row || this.timeline?.id === id) return
+            const snapshot = await this.transport.get('/api/orchestration/threads/' + encodeURIComponent(id) + '/bounded')
+            if (epoch !== this.epoch || this.threads.get(id) !== row || this.timeline?.id === id) return
+            // 独立投影不改变当前详情的游标。旧轮次、已回退或已开始下一轮的结果均不写入。
+            const view = new SessionTimeline(id)
+            view.reset(snapshot)
+            const thread = snapshot.projection.thread
+            if (thread.archivedAt || thread.deletedAt || !view.isLatestCompletedRun(runId)) return
+            const detail = view.detail()
+            if (detail.messages.some(message => message.streaming) ||
+              !detail.messages.some(message => message.role === 'assistant' && message.text)) return
+            return detail
+          })
+        } catch {
+          // 离线缓存失败不影响当前会话，也不在后台循环重试。
+        }
+      }
+    } finally {
+      this.filling = false
+    }
   }
 
   /** 合并连续的流式文本，同时检查当前阅读对象，避免跳转后刷到另一条会话。 */
@@ -116,6 +171,7 @@ export class Session {
   async start(): Promise<void> {
     const epoch = ++this.epoch
     this.promptSuggestionsEnabled = false
+    this.completed.clear()
     this.cancelShell?.()
     this.cancelThread?.()
     this.releaseOutputs(false)
@@ -163,6 +219,8 @@ export class Session {
   /** 仅停止此主机的订阅及通知，不向主机发中断任务指令。 */
   close(): void {
     ++this.epoch
+    this.completed.clear()
+    this.running.clear()
     this.cancelShell?.()
     this.cancelThread?.()
     this.releaseOutputs(true)
@@ -311,7 +369,7 @@ export class Session {
   canSuggest(threadId: string, runId: string): boolean {
     const row = this.threads.get(threadId)
     return this.promptSuggestionsEnabled && !!runId && runId !== this.sentOverRun && row?.latestRunId === runId &&
-      !row.activeRunId && !row.pendingRuntimeRequest && this.timeline?.id === threadId && this.timeline.canSuggest(runId)
+      !row.activeRunId && !row.pendingRuntimeRequest && this.timeline?.id === threadId && this.timeline.isLatestCompletedRun(runId)
   }
 
   /** 关闭当前会话的输出流，重连时只恢复原来展开的命令卡。 */

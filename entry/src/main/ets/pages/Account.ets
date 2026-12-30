@@ -277,22 +277,25 @@ export struct HostRow {
 
   /** 同一台电脑可能同时支持云连接与直连，不能只比较主机编号。 */
   private current(): boolean {
+    // 云端发现的局域网与尾网地址归属同一条账号记录。
+    if (this.host.cloud) return this.vm.current?.cloud === true && this.vm.current.id === this.host.id
     return this.vm.isCurrentRoute(this.host)
   }
 
   /** 已连接的当前主机返回会话，其他主机沿用原本的切换动作。 */
   private select(): void {
-    this.vm.selectHost(this.host)
+    if (this.current() && this.vm.status === 'online') this.vm.overlay = ''
+    else this.vm.selectHost(this.host)
   }
 
   /** 只有云主机提供健康检查，直连设备仅展示已保存地址。 */
   private subtitle(): string {
-    if (!this.host.cloud) return routeLabel(this.host) + ' · ' + this.host.url
-    if (this.current()) {
-      if (this.vm.status === 'connecting') return 'T3 Connect · 连接中'
-      if (this.vm.status === 'expired') return 'T3 Connect · 授权已失效'
-      return this.vm.status === 'online' ? 'T3 Connect · 在线' : 'T3 Connect · 未连接'
+    if (this.current() && this.vm.current) {
+      const state = this.vm.status === 'connecting' ? '连接中' : this.vm.status === 'expired' ? '授权已失效' :
+        this.vm.status === 'online' ? '在线' : '未连接'
+      return routeLabel(this.vm.current) + ' · ' + state + (this.host.cloud ? '' : ' · ' + this.host.url)
     }
+    if (!this.host.cloud) return routeLabel(this.host) + ' · ' + this.host.url
     return 'T3 Connect · ' + (this.host.online === undefined ? '状态未知' : this.host.online ? '在线' : '离线')
   }
 
@@ -309,6 +312,8 @@ export struct HostRow {
             .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
           Text(this.subtitle()).fontSize(12).fontColor($r('app.color.muted'))
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text(this.vm.hostVersion(this.host.id)).fontSize(11).fontColor($r('app.color.muted'))
+            .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
         }.alignItems(HorizontalAlign.Start).layoutWeight(1)
         if (this.current() && this.vm.status === 'online') {
           Row({ space: 5 }) {

@@ -179,6 +179,7 @@ export interface TaskDraft {
   weekdays: number[]
   minutes: string
   once: string
+  openedOnce: string
 }
 
 /** 以主机原值保留手机未编辑的精度和 Webhook 配置，避免只改标题也重置调度。 */
@@ -186,7 +187,8 @@ function scheduleFor(draft: TaskDraft, original?: Schedule): Schedule {
   if (original?.type === 'webhook') return original
   if (draft.kind === 'interval') {
     const minutes = draft.minutes.trim()
-    if (original?.everyMs && original.everyMs >= 60000 && minutes === String(original.everyMs / 60000)) {
+    if (original?.type === 'interval' && original.everyMs && original.everyMs >= 60000 &&
+      minutes === String(original.everyMs / 60000)) {
       return original
     }
     const everyMs = Number(minutes) * 60000
@@ -197,7 +199,7 @@ function scheduleFor(draft: TaskDraft, original?: Schedule): Schedule {
   }
   if (draft.kind === 'once') {
     const text = draft.once.trim()
-    if (original?.runAt && text === localRunTime(original.runAt)) return original
+    if (original?.runAt && text === draft.openedOnce) return original
     const date = new Date(text.replace(' ', 'T'))
     if (!Number.isFinite(date.getTime()) || localRunTime(date.toISOString()) !== text) {
       throw new Error('请输入有效的手机日期和时间，如 2027-01-31 09:00')

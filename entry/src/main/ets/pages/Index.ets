@@ -488,7 +488,7 @@ struct Index {
   /** 同一处处理文件跳转、代码反馈及额度查看。 */
   @Builder
   private inspector(compact: boolean, drawer: boolean = false) {
-    Workspace({ transport: this.vm.transport, threadId: this.vm.threadId, cwd: this.vm.cwd(),
+    Workspace({ vm: this.vm, transport: this.vm.transport, threadId: this.vm.threadId, cwd: this.vm.cwd(),
       compact: compact, drawer: drawer, status: this.vm.status, running: this.vm.active()?.status === 'running' || this.vm.active()?.status === 'waiting',
       checkpointSequence: this.vm.detail.id === this.vm.threadId ? this.vm.detail.checkpointSequence ?? 0 : 0,
       initialTab: this.vm.initialTab, filePath: this.vm.filePath, lineNumber: this.vm.line,
@@ -566,7 +566,7 @@ struct Index {
     } else if (this.vm.tab === 1) {
       Tasks({ transport: this.vm.status === 'online' ? this.vm.transport : null, shell: this.vm.shell,
         detailTasks: this.vm.chat && this.vm.threadId === this.vm.detail.id ? this.vm.detail.background : undefined,
-        host: this.vm.current?.label ?? '', onOpen: (id: string) => this.vm.open(id) })
+        scope: this.vm.usageScope(), host: this.vm.current?.label ?? '', onOpen: (id: string) => this.vm.open(id) })
     } else if (this.vm.tab === 2) {
       Settings({ vm: this.vm })
     } else if (this.vm.chat) {

@@ -2,7 +2,7 @@ import { common } from '@kit.AbilityKit'
 import { vibrator } from '@kit.SensorServiceKit'
 import { LengthMetrics } from '@kit.ArkUI'
 import { Client, copyChoice, modeLabel, ReadingPosition } from '../model/Client'
-import { Message, PromptSuggestion, Thread } from '../model/Types'
+import { Detail, Message, PromptSuggestion, Thread } from '../model/Types'
 import { Chip, GlassPanel, HeaderFade, IconBtn, LoadingRows, LuminousTitle } from '../components/Shared'
 import { MessageCard } from '../messages/MessageCard'
 import { groupTools, TimelineRows } from '../messages/ToolGroups'
@@ -73,14 +73,29 @@ export struct Chat {
   private lastMessage?: Message
   // 缓存只有最近的部分消息。切换到实时首屏后重新按消息 ID 定位一次。
   private showingPreview: boolean = false
+  // 暂存本次首屏的缓存，用最后一条共有消息区分新增行和补齐的历史。
+  private paintedPreview?: Detail
+  // 新行在列表中正常占位，先放在左侧屏外，列表上移到末尾后再滑入。
+  @Local private enteringFrom: number = -1
+  // 只有旧行正在上移时才监听到达末尾，避免贴底校准重复触发滑入。
+  private liftingRows: boolean = false
+  // 两页完全没有交集时，让旧页先移出可读区域。
+  @Local private leavingPreview?: Detail
+  @Local private previewOffset: number = 0
   // 切换会话或用户主动滚动后，上一次定位请求不应抢回焦点。
   private scrollVersion: number = 0
+
+  /** 标题、目标和状态共用一次查找，其他会话更新时复用当前会话摘要。 */
+  @Computed
+  get currentThread(): Thread | undefined {
+    return this.vm.active()
+  }
 
   /** 会话运行状态由主机事件决定。 */
   @Computed
   get running(): boolean {
     if (!this.vm.shellLive) return false
-    const t = this.vm.active()
+    const t = this.currentThread
     return t?.status === 'running' || t?.status === 'waiting'
   }
 
@@ -124,8 +139,12 @@ export struct Chat {
 
   /** 子会话可直接切换，父任务进度不受导航影响。 */
   @Computed
-  get childrenThreads(): Thread[] {
-    return this.vm.threadId ? this.vm.shell.threads.filter(t => t.parentId === this.vm.threadId && !t.archived) : []
+  get childrenThreads(): Thread[] | undefined {
+    // 只读取一次会话编号。没有子任务时保持同一个空值，避免每次快照都刷新空列表。
+    const id = this.vm.threadId
+    if (!id) return undefined
+    const children = this.vm.shell.threads.filter(t => t.parentId === id && !t.archived)
+    return children.length ? children : undefined
   }
 
   /** 工作区按检查点读取真实轮次，聊天首屏可能不完整，不能用工具卡数量代替文件数。 */
@@ -139,7 +158,8 @@ export struct Chat {
   /** 仅调整虚拟列表展示的行，待办定位、未读判断和历史请求仍使用完整时间线。 */
   @Computed
   get timelineRows(): TimelineRows {
-    return groupTools(this.vm.detail.messages, new Set<string>(this.openedTools))
+    const detail = this.leavingPreview ?? this.vm.detail
+    return groupTools(detail.messages, new Set<string>(this.openedTools))
   }
 
   /** 折叠组复用首行节点，追加工具时仅更新卡片内容。展开后各条按原消息编号独立管理。 */
@@ -162,10 +182,66 @@ export struct Chat {
     if (!this.reading && group.lastId === this.lastMessage?.id) this.bottom()
   }
 
+  /** 以最后一个共有的可见行定位。折叠工具按整组计算，较早的历史补页不算新增。 */
+  private firstIncoming(preview: Detail): number {
+    const cached = new Set<string>(preview.messages.map(row => row.id))
+    const rows = this.timelineRows.items
+    for (let index = rows.length - 1; index >= 0; index--) {
+      if (cached.has(rows[index].id)) return index + 1
+    }
+    return 0
+  }
+
+  /** 根据真实行高把旧消息往上推，短列表已有空间时直接滑入。 */
+  private makeRoom(preview: Detail, first: number): void {
+    const version = this.scrollVersion
+    if (!first) {
+      // 新消息已超出缓存覆盖范围，不沿用旧页的行号。
+      this.leavingPreview = preview
+      this.getUIContext().animateTo({ duration: 220, curve: Curve.EaseInOut, onFinish: () => {
+        if (version !== this.scrollVersion) return
+        this.enteringFrom = 0
+        this.leavingPreview = undefined
+        this.previewOffset = 0
+        this.revealIncoming()
+      } }, () => { this.previewOffset = -this.timelineHeight })
+      return
+    }
+    this.enteringFrom = first
+    // 实时首屏会在前面补齐历史和加载入口，先把共有行的末尾留在输入框上方。
+    const header = Number(this.vm.detail.older)
+    this.scroller.scrollToIndex(first - 1 + header, false, ScrollAlign.END)
+    this.scrollJob = setTimeout(() => {
+      if (this.scroller.isAtEnd()) {
+        this.revealIncoming()
+        return
+      }
+      this.liftingRows = true
+      // 超长消息和连续更新可能使原目标离开可视区，限制等待时间。
+      this.scrollJob = setTimeout(() => this.revealIncoming(), 330)
+      this.scroller.scrollToIndex(this.timelineRows.items.length - 1 + header, true, ScrollAlign.END)
+    }, 25)
+  }
+
+  /** 贴底后仅平移新增行，用户开始回看或切换会话会取消未完成的定位。 */
+  private revealIncoming(): void {
+    if (this.enteringFrom < 0) return
+    this.liftingRows = false
+    clearTimeout(this.scrollJob)
+    this.scroller.scrollEdge(Edge.Bottom)
+    this.scrollJob = setTimeout(() => {
+      this.getUIContext().animateTo({ duration: 300, curve: Curve.EaseOut }, () => {
+        this.enteringFrom = -1
+      })
+    }, 25)
+  }
+
   /** 只把新增消息或助手继续生成的正文计作新内容，忽略用量及工具展开等刷新。 */
   @Monitor('vm.detail', 'vm.opening', 'vm.detailLive', 'vm.focusRequest')
   private updateScroll(): void {
     const key = this.vm.readingKey()
+    const preview = this.showingPreview && this.vm.detailLive && this.vm.foreground && this.readingKey === key &&
+      !this.reading && !this.older && !this.vm.focusRequest ? this.paintedPreview : undefined
     if (this.vm.opening || this.readingKey !== key || (this.showingPreview && this.vm.detailLive)) {
       this.cancelScroll()
       this.readingKey = ''
@@ -202,7 +278,14 @@ export struct Chat {
         this.more = saved.more || (!!tail && (tail.id !== saved.tailId ||
           (tail.role === 'assistant' && tail.text.length > saved.tailLength)))
         this.history(saved)
-      } else if (tail) this.bottom()
+      } else if (tail) {
+        const first = preview && preview.id === this.vm.threadId ? this.firstIncoming(preview) : -1
+        if (preview && first >= 0 && first < this.timelineRows.items.length) {
+          this.makeRoom(preview, first)
+        } else {
+          this.bottom()
+        }
+      }
       return
     }
     if (!tail || (this.older && !previous)) return
@@ -247,6 +330,11 @@ export struct Chat {
   private cancelScroll(): void {
     clearTimeout(this.scrollJob)
     this.scrollVersion++
+    this.paintedPreview = undefined
+    this.leavingPreview = undefined
+    this.enteringFrom = -1
+    this.liftingRows = false
+    this.previewOffset = 0
     this.older = false
   }
 
@@ -276,10 +364,12 @@ export struct Chat {
     this.vm.rememberReading()
   }
 
-  /** 等待本帧内容高度更新后滚到末尾。 */
+  /** 等待本帧内容高度更新后贴底。缓存过渡期间由新行入场统一校准位置。 */
   private bottom(): void {
+    if (this.leavingPreview || this.enteringFrom >= 0) return
     this.cancelScroll()
     this.reachedEnd()
+    if (this.showingPreview && !this.vm.detailLive) this.paintedPreview = this.vm.detail
     this.scrollJob = setTimeout(() => {
       if (!this.reading && this.vm.detail.messages.length && this.readingKey === this.vm.readingKey()) {
         this.scroller.scrollEdge(Edge.Bottom)
@@ -397,7 +487,7 @@ export struct Chat {
 
   /** 主机回传的目标在会话内单独展示，不随时间线翻页消失。 */
   private goalStatus(): string {
-    switch (this.vm.active()?.goal?.status) {
+    switch (this.currentThread?.goal?.status) {
       case 'active': return this.running ? '进行中' : '已设置'
       case 'paused': return '已暂停'
       case 'blocked': return '受阻'
@@ -411,7 +501,7 @@ export struct Chat {
   /** 只展示服务商确实上报的目标用量，不把会话上下文大小当作目标预算。 */
   @Computed
   get goalUsage(): string {
-    const goal = this.vm.active()?.goal
+    const goal = this.currentThread?.goal
     if (!goal) return ''
     const parts: string[] = []
     if (goal.timeUsedSeconds !== undefined) {
@@ -478,11 +568,14 @@ export struct Chat {
   /** 主机连接和执行状态来自当前会话，空闲时把空间留给项目与模型信息。 */
   @Computed
   get activityLabel(): string {
-    if (this.vm.status !== 'online') return this.vm.status === 'connecting' ? '连接中' : '离线'
+    if (this.vm.status !== 'online') {
+      if (this.vm.status === 'connecting') return '连接中'
+      return !this.vm.detailLive && this.vm.detail.messages.length ? '离线预览' : '离线'
+    }
     if (!this.vm.canInteract) return '正在同步'
-    if (this.vm.active()?.status === 'waiting') return '等待操作'
-    if (this.vm.active()?.status === 'running') return '运行中'
-    if (this.vm.active()?.status === 'failed') return '执行失败'
+    if (this.currentThread?.status === 'waiting') return '等待操作'
+    if (this.currentThread?.status === 'running') return '运行中'
+    if (this.currentThread?.status === 'failed') return '执行失败'
     return ''
   }
 
@@ -495,14 +588,14 @@ export struct Chat {
     }.width(34).height(34).backgroundColor(clear ? $r('app.color.dangerBg') : $r('app.color.tile'))
       .border({ width: 0.6, color: clear ? $r('app.color.redLine') : $r('app.color.line') })
       .accessibilityText(clear ? '清除目标' : '修改目标')
-      .onClick(() => this.goalCommand(clear ? 'clear' : this.vm.active()?.goal?.objective ?? ''))
+      .onClick(() => this.goalCommand(clear ? 'clear' : this.currentThread?.goal?.objective ?? ''))
   }
 
   /** 活动状态与副标题共用一行，给窄屏上的会话标题留出足够空间。 */
   @Computed
   get activityColor(): Resource {
-    if (this.vm.status !== 'online' || this.vm.active()?.status === 'waiting') return $r('app.color.orange')
-    return this.vm.active()?.status === 'failed' ? $r('app.color.red') : $r('app.color.blue')
+    if (this.vm.status !== 'online' || this.currentThread?.status === 'waiting') return $r('app.color.orange')
+    return this.currentThread?.status === 'failed' ? $r('app.color.red') : $r('app.color.blue')
   }
 
   /** 右侧已打开工作区时，点击同一个按钮即可收起。 */
@@ -539,7 +632,7 @@ export struct Chat {
   @Builder
   private sessionTitle() {
     Column({ space: 2 }) {
-      Text(this.vm.active()?.title || this.vm.shell.projects.find(p => p.id === this.vm.projectId)?.name || '新会话')
+      Text(this.currentThread?.title || this.vm.shell.projects.find(p => p.id === this.vm.projectId)?.name || '新会话')
         .width('100%').fontSize(this.paneWidth < 350 ? 15 : 16).fontWeight(FontWeight.Bold)
         .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('app.color.text'))
       Row({ space: 5 }) {
@@ -551,7 +644,7 @@ export struct Chat {
         }
         if (this.wideHeader) {
           Text((this.vm.shell.projects.find(p => p.id === this.vm.projectId)?.name || this.vm.current?.label || '无项目会话') +
-            (this.vm.active()?.branch ? ' · ' + this.vm.active()?.branch : ''))
+            (this.currentThread?.branch ? ' · ' + this.currentThread?.branch : ''))
             .fontSize(11).fontColor($r('app.color.muted')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
         } else {
           Row({ space: 4 }) {
@@ -614,23 +707,23 @@ export struct Chat {
       }.width('100%')
       Scroll() {
         Column({ space: 4 }) {
-          Text(this.vm.active()?.goal?.objective ?? '').width('100%').fontSize(14)
+          Text(this.currentThread?.goal?.objective ?? '').width('100%').fontSize(14)
             .lineHeight(21).fontColor($r('app.color.text')).copyOption(CopyOptions.LocalDevice)
-          if (this.vm.active()?.goal?.lastCheck) {
-            Text(this.vm.active()?.goal?.lastCheck ?? '').fontSize(12).fontColor($r('app.color.muted')).width('100%')
+          if (this.currentThread?.goal?.lastCheck) {
+            Text(this.currentThread?.goal?.lastCheck ?? '').fontSize(12).fontColor($r('app.color.muted')).width('100%')
           }
         }.width('100%')
       }.constraintSize({ maxHeight: this.shortPage ? 48 : 104 }).width('100%')
       Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
-        if (this.vm.active()?.goalDriver !== 'antigravity' && this.vm.active()?.goalDriver !== 'claudeAgent') {
-          if (this.vm.active()?.goal?.status === 'active') {
+        if (this.currentThread?.goalDriver !== 'antigravity' && this.currentThread?.goalDriver !== 'claudeAgent') {
+          if (this.currentThread?.goal?.status === 'active') {
             Chip({ label: '暂停目标', action: () => this.goalCommand('pause') })
-          } else if (!this.running && this.vm.active()?.goal?.status !== 'complete') {
+          } else if (!this.running && this.currentThread?.goal?.status !== 'complete') {
             Chip({ label: '继续目标', action: () => this.goalCommand('resume') })
           }
         }
         this.goalIcon(false)
-        if (this.vm.active()?.goalDriver !== 'antigravity') {
+        if (this.currentThread?.goalDriver !== 'antigravity') {
           this.goalIcon(true)
         }
       }.width('100%')
@@ -643,13 +736,13 @@ export struct Chat {
   @Builder
   private headerBar() {
     LuminousTitle({ barHeight: 58, content: (): void => this.titleRow() })
-    if (this.vm.active()?.goal || this.childrenThreads.length || this.vm.active()?.parentId || this.hasChanges) {
+    if (this.currentThread?.goal || this.childrenThreads || this.currentThread?.parentId || this.hasChanges) {
       Scroll() {
         Row({ space: 6 }) {
-          if (this.vm.active()?.goal) {
+          if (this.currentThread?.goal) {
             Row({ space: 5 }) {
               SymbolGlyph($r('sys.symbol.scope')).fontSize(14).fontColor([$r('app.color.blue')])
-              Text('目标 · ' + (this.vm.active()?.goal?.objective || this.goalStatus()))
+              Text('目标 · ' + (this.currentThread?.goal?.objective || this.goalStatus()))
                 .fontSize(12).fontWeight(FontWeight.Medium).fontColor($r('app.color.blue'))
                 .constraintSize({ maxWidth: Math.min(224, this.paneWidth * 0.45) })
                 .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -660,22 +753,24 @@ export struct Chat {
               .onClick(() => this.goalExpanded = !this.goalExpanded)
               .accessibilityDescription(this.goalExpanded ? '收起目标操作' : '展开目标操作')
           }
-          if (this.vm.active()?.parentId) {
-            this.shortcut($r('sys.symbol.arrowshape_turn_up_left'), this.vm.active()?.forked ? '返回原会话' : '返回主任务',
-              () => this.vm.open(this.vm.active()?.parentId ?? ''))
+          if (this.currentThread?.parentId) {
+            this.shortcut($r('sys.symbol.arrowshape_turn_up_left'), this.currentThread?.forked ? '返回原会话' : '返回主任务',
+              () => this.vm.open(this.currentThread?.parentId ?? ''))
           }
           if (this.hasChanges) {
             this.shortcut($r('sys.symbol.doc_text'), '文件变更', () => this.vm.inspect('', 0, 'diff'))
           }
-          ForEach(this.childrenThreads, (t: Thread) => {
-            this.shortcut($r('sys.symbol.person_2'),
-              (t.forked ? '分叉 · ' : t.status === 'running' ? '运行中 · ' : '子任务 · ') + t.title,
-              () => this.vm.open(t.id))
-          }, (t: Thread) => t.id + t.status + t.title)
+          if (this.childrenThreads) {
+            ForEach(this.childrenThreads, (t: Thread) => {
+              this.shortcut($r('sys.symbol.person_2'),
+                (t.forked ? '分叉 · ' : t.status === 'running' ? '运行中 · ' : '子任务 · ') + t.title,
+                () => this.vm.open(t.id))
+            }, (t: Thread) => t.id + t.status + t.title)
+          }
         }.padding({ top: 2, bottom: 5, left: 12, right: 12 })
       }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').align(Alignment.Start)
     }
-    if (this.goalExpanded && this.vm.active()?.goal) {
+    if (this.goalExpanded && this.currentThread?.goal) {
       Column() { this.goalDetails() }.width('100%').padding({ left: 12, right: 12, top: 2 })
     }
   }
@@ -721,7 +816,7 @@ export struct Chat {
           .height('100%').justifyContent(FlexAlign.Center)
       } else {
         List({ scroller: this.scroller, space: 10 }) {
-          if (this.vm.detail.older) {
+          if (!this.leavingPreview && this.vm.detail.older) {
             ListItem() {
               Chip({ label: this.older ? '加载中…' : '查看更早的消息', disabled: this.older || !this.vm.detailLive,
                 action: () => this.history() })
@@ -750,12 +845,20 @@ export struct Chat {
                     messageId: row.item.id })
                 }
               }.width('100%')
+                .translate({ x: this.enteringFrom >= 0 && row.index >= this.enteringFrom ? -this.paneWidth : 0 })
             }
           }).key((m: Message) => this.timelineKey(m)).virtualScroll({ reusable: false })
         }.width('100%').height('100%').constraintSize({ maxWidth: 920 })
+          .translate({ y: this.previewOffset })
           .padding({ left: this.paneWidth >= 620 ? 24 : 14, right: this.paneWidth >= 620 ? 24 : 14 })
           .contentStartOffset(this.topInset + this.headerHeight + 12)
           .contentEndOffset(this.messageEnd)
+          .onAttach(() => {
+            // 首次布局就从末尾展示，避免等待下一帧校准高度时先露出最早一条消息。
+            if (!this.reading && !this.older && !this.vm.focusRequest && !this.vm.readingPosition()) {
+              this.scroller.scrollEdge(Edge.Bottom)
+            }
+          })
           .linearGradientBlur(32, { fractionStops: [[1, 0], [1, this.fadeEnd * 0.85], [0, this.fadeEnd]],
             direction: GradientDirection.Bottom })
           .onAreaChange((before: Area, after: Area) => {
@@ -763,6 +866,10 @@ export struct Chat {
           })
           .onScrollIndex((start: number) => {
             this.firstVisible = start
+            // 新内容超过一屏时，旧行移出后直接定位新末尾，不让空白行继续滚过。
+            if (this.liftingRows && start >= this.enteringFrom + Number(this.vm.detail.older)) {
+              this.revealIncoming()
+            }
             this.savePosition()
           })
           .onScrollStop(() => this.savePosition())
@@ -774,7 +881,10 @@ export struct Chat {
               this.reading = true
             }
           })
-          .onReachEnd(() => this.reachedEnd())
+          .onReachEnd(() => {
+            if (this.liftingRows) this.revealIncoming()
+            this.reachedEnd()
+          })
         if (this.more) {
           Chip({ label: '有新消息 ↓', active: true, action: () => this.bottom() }).margin({ bottom: this.messageEnd })
         }

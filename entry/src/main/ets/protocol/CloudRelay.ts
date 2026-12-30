@@ -165,7 +165,8 @@ export class CloudRelay {
     const data = await relayRequest('/v1/environments', { Authorization: 'Bearer ' + jwt })
     if (!Array.isArray(data.environments)) throw new RelayError('T3 Connect 主机列表格式错误')
     const hosts: Host[] = data.environments.map((row: any) => {
-      if (!row?.environmentId || !row.label) throw new RelayError('T3 Connect 主机信息不完整')
+      if (typeof row?.environmentId !== 'string' || !row.environmentId.trim() ||
+        typeof row.label !== 'string' || !row.label.trim()) throw new RelayError('T3 Connect 主机信息不完整')
       return { id: row.environmentId, label: row.label, url: endpointBase(row.endpoint), token: '', cloud: true }
     })
     if (!hosts.length) return hosts

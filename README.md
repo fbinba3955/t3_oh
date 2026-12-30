@@ -23,6 +23,8 @@ After connecting through T3 Connect, the app checks the LAN and Tailscale addres
 
 Tap the host name and **刷新线路** to check again, or select a route manually. The app prefers LAN, then Tailscale, other direct routes and finally T3 Connect. Within each group it tries the lowest latency first. It keeps the current connection until the new one is ready.
 
+Open **连接电脑主机** to see the active route, connection status, reported T3 Code version and last connection time. When the host is offline, saved version details are labeled as cached.
+
 ## Features
 
 | Area | What you can do |
@@ -42,16 +44,36 @@ Threads, Usage, Settings, Host Tasks and **连接电脑主机** (Connect to a co
 - **Switch hosts** — Long host names are shortened in the toolbar. Tap the name at the top left to see the full name and switch connections. A check mark identifies the current route. Choose **连接电脑主机** at the bottom of the menu to pair or manage computers.
 - **Navigation bar** — Threads, Usage and Settings appear by default. In **设置 → 底栏显示**, toggle Usage and Tasks independently. Threads and Settings stay visible. Settings also provides links to both optional pages. At 840 vp and above, a 54 vp navigation rail follows those preferences. Usage, Tasks and Settings use the full area beside it.
 - **Project filter** — Tap **全部项目** below the search box. Find a project by name or path, or choose **无项目** for threads without a project. Counts reflect the current thread search and status filter. Tap × beside the project to clear only that filter.
+- **Project groups** — With Latest off and threads grouped by project, long-press or right-click **全部项目** to expand or collapse all groups, including pinned threads and threads without a project.
+- **Pinned threads** — Tap **置顶** beside the project selector to see only pinned threads. Tap again to clear the filter. The count follows your project and search. Latest keeps running threads first and hides settled threads in this group too.
 - **Scrolling** — Swipe up in a long thread list to hide the search box, project filter and floating bottom bar. Swipe down to bring them back. The footer shows the matching count when filtered, totals for threads and projects on this host, and the number of distinct environments.
 - **Bell** — Off by default. Tap the bell next to the new thread button for a single list with running threads first. Within each group, the newest **user message** comes first. Streaming replies do not reorder threads. Turn it off to restore your pinned section and project grouping. The device remembers the preference independently of notifications.
 - **Subtasks** — Open subtasks from the top of their parent conversation. The parent shows the running count. Pending approvals and questions still open the relevant subtask directly. Forks remain separate threads.
-- **Settled threads** — Long-press or right-click a row to settle a thread (搞定) or undo it (撤销搞定). Settled threads keep their place in the latest list and show a gray 已搞定 badge at the lower left. A finished run uses a small status dot. Use the 已搞定 filter to view settled threads and 已归档 to view archived threads.
-- **Thread menu** — The same menu lets you pin, rename, fork from the latest turn, archive, restore or delete a thread. The agent icon and model appear at the lower right of the row. A small badge distinguishes instances of the same agent.
 - **Pending requests** — Tap the strip above the search field to jump to a pending request. Use its menu to choose among multiple requests. Batch actions are in the filter menu.
 - **Conversation** — Goals, subtasks and file changes share a horizontal row. Expand a goal to edit or clear it. Review the command before sending. When space is tight, the composer keeps attachments and a More button on the left. The menu contains file references when available, quick commands and Plan mode.
 - **Commands and tools** — Consecutive tool calls and commands collapse into a group showing the latest entry. Tap **+N** to expand it. Messages, questions and approvals stay separate.
 - **Thread settings** — Reopening a thread restores the agent, model, reasoning effort and permissions from the host. Local choices that have yet to sync survive an app restart.
 - **Workspace** — At 600 vp and above, you can collapse the thread list to give the conversation more room. Open it from the toolbar or a file link. At 600–839 vp, tap a diff line to append a reference to your draft and close the drawer. The app does not send the draft. Wider windows can show the workspace alongside the conversation.
+
+### Thread actions
+
+The lower right of each row shows the instance badge (if available), agent icon and model name, in that order. Swipe to reveal buttons, then tap one to act. Swipe actions are disabled in batch selection and the archive.
+
+| Gesture | Action |
+| --- | --- |
+| Swipe right and tap the pin | Pin or unpin the thread. |
+| Swipe left and tap Copy | Choose the thread ID, branch or path. The path uses the worktree directory when available, otherwise the project directory. Missing fields are disabled. |
+| Swipe left and tap the checkmark or undo icon | Mark a thread as settled (搞定) or undo it. Threads that are running or waiting for input cannot be marked as settled. |
+| Long-press or right-click | Rename, fork from the latest turn, archive or delete. Archived threads can be restored or deleted. |
+
+Finishing a run leaves the thread in Latest. Marking it as settled hides it from Latest, including search results and project counts. Choose **筛选和排序 → 已搞定** to see settled threads and undo the action. Turn off Latest to see them alongside other threads.
+
+### Conversations, diffs and tasks
+
+- **Thread links** — Once a reply finishes, tap a plain `t3-thread://v2/…` link to open another thread on the same host. Addresses in code blocks stay as text.
+- **Multiple choice** — Questions show the maximum number of selections when the host sets a limit. If the limit drops after reconnecting, your choices stay selected so you can remove extras before submitting.
+- **Diffs** — Under **设置 → 代码差异**, choose whether to follow the host’s whitespace setting, ignore whitespace or show it. You can also collapse files by default and toggle colors for added and removed lines. Change whitespace handling directly in the workspace or tap a file header to collapse it. Totals include collapsed files.
+- **Scheduled tasks** — The app warns you if another device changed or deleted a task while you were editing it. When saving a legacy task with an interval shorter than one minute, confirm the change to one minute.
 
 ### Next prompt suggestions
 
@@ -67,6 +89,7 @@ After the latest turn finishes, a suggestion from the host appears in gray if th
 On a physical device, HarmonyOS presents the [T3oh privacy policy](https://agreement-drcn.hispace.dbankcloud.cn/index.html?lang=zh&agreementId=2116017234886280576). The app checks consent for the current version before reading saved credentials, connecting to a host or starting background sync. Reopen the policy under **设置 → 隐私政策**.
 
 - **Local previews** — The app caches the thread list and recent conversation text on this device. When a preview is available, you can read it while the host syncs. Wait for live data before sending messages or acting on requests. Clear previews under **设置 → 缓存与诊断 → 会话缓存**. This keeps drafts and paired computers.
+- **Refreshing a thread** — When you reopen a cached thread, existing messages move up to make room for new rows, which slide in from the left. The transition skips history restoration and streaming updates. On return to the foreground, the app applies only the latest thread list and conversation snapshots received in the background.
 - **Usage cache** — Today’s trend uses hourly data when available. The 7-day and 30-day views use daily totals. Token counts and estimated costs share a local summary for each account, host, date range and time zone. You can view it offline. While the report is open, it refreshes every minute. Clear it under **设置 → 缓存与诊断 → 用量缓存**. Quotas still come from the live host.
 - **Background sync** — Off by default. Enable **设置 → 在线通知 → 后台保活** and allow notifications to see a live status notification while connected. In the background the app checks the host’s thread list every 30 seconds. This uses battery and data, especially on hosts with many threads. Returning to the foreground stops periodic requests and releases the running lock. Three consecutive failed checks stop background sync.
 - **Event alerts** — Choose completion, failure, approval and question notifications separately. Alerts require a live connection and stop when the app exits.
@@ -75,6 +98,7 @@ On a physical device, HarmonyOS presents the [T3oh privacy policy](https://agree
 
 The main flow has been tested for 78 of the 83 features on the original checklist. Checks covered emulators, a physical tablet and a foldable phone. On the foldable, checks included system consent, opening the hosted policy, reconnecting over Tailscale and syncing with the screen off.
 
+- **Threads** — A foldable phone showed the transition from both disk and memory previews to live messages. Emulator checks covered both swipe directions, copying the thread ID and opening the long-press menu. Pinning, settling and undoing these actions by swipe still need device verification.
 - **Headers** — On a foldable phone in dark mode, scrolling and returning to the top worked in Threads, Usage, Settings and the connection screen. Switching between Quotas, Token and Cost also worked. The Host Tasks list fit on one screen, so only its transparent header was verified.
 - **Next prompt suggestions** — The setting persisted across emulator restarts. The editing gestures were verified with sample suggestions. Delivery from a live host still needs verification.
 - **Partially tested** — Switching from the relay to Tailscale worked on a physical phone. Wi-Fi to cellular handoff, long screen-off sessions and consent after a policy update still need verification. Single-choice and free-text answers worked. Multiple selection needs a provider that sends a real `multiSelect` question.

@@ -22,12 +22,19 @@ function optionValue(option: any): string {
   return option.value ?? option.label.trim()
 }
 
+/** 旧版主机未提供上限。只接受多选题的有效正整数限制。 */
+function selectionLimit(q: any): number | undefined {
+  return q.multiSelect === true && Number.isSafeInteger(q.maxSelections) && q.maxSelections > 0 ?
+    q.maxSelections : undefined
+}
+
 /** 题头和选项说明有助于分辨同名题目和选项。 */
 function userQuestions(item: any): Question[] {
   return item.questions.map((q: any) => ({
     id: q.id, text: q.question, header: q.header, initialAnswer: q.initialAnswer,
     secret: false, multi: q.multiSelect === true,
-    required: q.required, minSelections: q.minSelections, allowCustomAnswer: q.allowCustomAnswer,
+    required: q.required, minSelections: q.minSelections, maxSelections: selectionLimit(q),
+    allowCustomAnswer: q.allowCustomAnswer,
     options: q.options.map((opt: any) => ({
       label: opt.label, value: optionValue(opt), description: opt.description, preview: opt.preview
     }))
@@ -58,6 +65,8 @@ function userAnswers(item: any, form: Record<string, string | string[]>): Record
     if (q.multiSelect) {
       const count = q.minSelections ?? 1
       if ((values.length || q.required) && values.length < count) throw new Error('请至少选择 ' + count + ' 项')
+      const limit = selectionLimit(q)
+      if (limit && values.length > limit) throw new Error('请最多选择 ' + limit + ' 项')
       answers[q.id] = values
     } else if (values.length) {
       answers[q.id] = values[0]
@@ -228,7 +237,7 @@ function renderItem(row: any, pending: boolean, cannotRespond: boolean): Message
     case 'user_message': {
       const text = row.text
       const attachmentsJson = mediaJson(row)
-      return { id, role: row.type === 'assistant_message' ? 'assistant' : 'user', text, attachmentsJson }
+      return { id, role: row.type === 'assistant_message' ? 'assistant' : 'user', text, attachmentsJson, streaming: row.streaming === true }
     }
     case 'reasoning':
       if (!row.text?.trim() && !row.textOmitted && !row.streaming) return undefined
@@ -714,7 +723,7 @@ export class SessionTimeline {
   }
 
   /** 详情事件可能先于列表到达，新一轮开始后不再接受上一轮的建议。 */
-  canSuggest(runId: string): boolean {
+  isLatestCompletedRun(runId: string): boolean {
     const source = this.runs.get(runId)
     if (source?.status !== 'completed') return false
     for (const run of this.runs.values()) {

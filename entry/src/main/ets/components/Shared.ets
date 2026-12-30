@@ -171,6 +171,8 @@ const AGENT_ICONS = new Map<string, Resource>([
 @ComponentV2
 export struct AgentIcon {
   @Param mark: AgentMark | undefined = undefined
+  // 会话条目把实例徽标放在驱动图标前，其他页面保留原顺序。
+  @Param badgeFirst: boolean = false
 
   /** 远程 ACP 图标加载失败时回到本地标识。 */
   build() {
@@ -187,7 +189,7 @@ export struct AgentIcon {
         Text(this.mark?.badge).fontSize(9).fontWeight(FontWeight.Bold).fontColor(this.mark?.ink)
           .backgroundColor(this.mark?.accent).padding({ left: 3, right: 3 }).height(14).borderRadius(4).maxLines(1)
       }
-    }
+    }.reverse(this.badgeFirst)
   }
 }
 
