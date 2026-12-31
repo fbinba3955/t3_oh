@@ -15,12 +15,15 @@ export interface Host {
   // cloud 表示使用账号的设备绑定授权。主机发布的直连地址也使用该授权，流量不经中继。
   cloud?: boolean
   directKind?: 'lan' | 'tailnet'
+  // 快速直连持有可续期的设备凭据，按账号隔离，与扫码配对的 Bearer 分开管理。
+  pairedAccount?: string
+  expiresAt?: number
   online?: boolean
 }
 
 /** 仅在连接内部持有云端签发的会话及其到期时间，不写回主机列表。 */
 interface SessionHost extends Host {
-  expiresAt?: number
+  supportsPairing?: boolean
   // 主机描述中的真实名称，仅在环境标识校验通过后提供给首页。
   verifiedLabel?: string
   serverVersion?: string
@@ -30,8 +33,15 @@ interface SessionHost extends Host {
 interface PendingCall {
   receive?: (data: any) => void
   complete?: (data: any) => void
-  fail: (reason: string) => void
+  fail: (reason: string, rejected?: boolean) => void
   timeout?: number
+}
+
+/** 只有主机明确返回业务拒绝才可安全解锁编辑。断线、超时和中断没有确定回执。 */
+export class RpcRejected extends Error {
+  constructor(reason: string) {
+    super(reason)
+  }
 }
 
 /** 区分可以自动重连的网络错误和需要用户重新授权的永久错误。 */
@@ -85,7 +95,7 @@ function httpError(status: number, path: string): ConnectionError {
 
 /** v0.1.18 配对使用表单，其他读取使用 JSON；对照 HTTP 契约给编排请求附上协议版本。 */
 async function request(base: string, path: string, token = '', post = false, form?: string, cloud = false,
-  timeout?: number): Promise<any> {
+  timeout?: number, json = false): Promise<any> {
   if (!path.startsWith('/') || path.startsWith('//')) throw new Error('主机接口路径无效')
   const header: Record<string, string> = { Accept: 'application/json' }
   if (token) header.Authorization = (cloud ? 'DPoP ' : 'Bearer ') + token
@@ -104,7 +114,7 @@ async function request(base: string, path: string, token = '', post = false, for
     maxLimit: 32 * 1024 * 1024
   }
   if (form !== undefined) {
-    header['Content-Type'] = 'application/x-www-form-urlencoded'
+    header['Content-Type'] = json ? 'application/json' : 'application/x-www-form-urlencoded'
     options.extraData = form
   }
   try {
@@ -140,11 +150,11 @@ async function request(base: string, path: string, token = '', post = false, for
 }
 
 /** 直连和 T3 Connect 都声明当前设备为鸿蒙移动端。云端配对还需证明密钥的持有权。 */
-async function exchangeHost(base: string, code: string, cloud = false): Promise<any> {
+async function exchangeHost(base: string, code: string, cloud = false, renew = false): Promise<any> {
   const form = new url.URLParams({
     grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
     subject_token: code,
-    subject_token_type: 'urn:t3:params:oauth:token-type:environment-bootstrap',
+    subject_token_type: renew ? 'urn:ietf:params:oauth:token-type:access_token' : 'urn:t3:params:oauth:token-type:environment-bootstrap',
     requested_token_type: 'urn:ietf:params:oauth:token-type:access_token',
     client_label: 'T3 Code · HarmonyOS',
     client_device_type: 'mobile',
@@ -165,14 +175,32 @@ async function describe(base: string, expectedId?: string, timeout?: number): Pr
   return info
 }
 
+/** 账号会话和快速直连均需要设备签名。 */
+function signed(host: Host): boolean {
+  return !!host.cloud || !!host.pairedAccount
+}
+
+/** 同时具备设备绑定和续期能力，才可创建快速直连授权。 */
+function supportsDirect(info: any): boolean {
+  return info?.capabilities?.sessionKeyPairing === true && info.capabilities.accessTokenRenewal === true
+}
+
+/** 仅接受本机密钥绑定的有效授权。 */
+function directGrant(host: Host, access: any): Host {
+  if (!access?.access_token || access.token_type !== 'DPoP' || !(access.expires_in > 0)) {
+    throw new ConnectionError('电脑未返回可续期的设备授权', 401, false)
+  }
+  return { ...host, token: access.access_token, expiresAt: Date.now() + access.expires_in * 1000 }
+}
+
 /** 为 RPC 或媒体连接分别获取短期票据；老版本主机可能未区分票据用途。 */
 async function issueTicket(host: Host, use: string = 'rpc'): Promise<string> {
   let response: any
   try {
-    response = await request(host.url, '/api/auth/websocket-ticket/' + use, host.token, true, undefined, host.cloud)
+    response = await request(host.url, '/api/auth/websocket-ticket/' + use, host.token, true, undefined, signed(host))
   } catch (error) {
     if (!(error instanceof ConnectionError) || error.status !== 404) throw error
-    response = await request(host.url, '/api/auth/websocket-ticket', host.token, true, undefined, host.cloud)
+    response = await request(host.url, '/api/auth/websocket-ticket', host.token, true, undefined, signed(host))
   }
   if (!response?.ticket) throw new ConnectionError('主机未返回连接票据')
   return response.ticket
@@ -192,6 +220,8 @@ export class Transport {
   private host?: SessionHost
   private relay: CloudRelay | null = null
   private renewal?: number
+  // 预连接和活跃连接均将续期结果交回原线路的安全存储。
+  onRenew?: (host: Host) => Promise<void>
   private socket?: webSocket.WebSocket
   private ready = false
   // 切换主机、手动关闭和每轮重连都会使旧的网络回调失效。
@@ -215,7 +245,7 @@ export class Transport {
     try {
       await describe(host.url, host.id, 2300)
       const delay = Math.max(1, Date.now() - start)
-      if (!host.cloud) {
+      if (!host.cloud && !host.pairedAccount) {
         const session = await request(host.url, '/api/auth/session', host.token, false, undefined, false, 2300)
         if (!session?.authenticated) return -1
       }
@@ -262,6 +292,48 @@ export class Transport {
     return { id: info.environmentId, label: info.label || target.base, url: target.base, token: granted.access_token }
   }
 
+  /** 云端与已配对的直连都能用同一设备密钥申请新地址的绑定码。 */
+  get canPairDirectly(): boolean {
+    return this.ready && !!this.host && signed(this.host) && !!this.host.supportsPairing
+  }
+
+  /** 在主机公布的地址兑换一次性配对码，兑换前检查设备绑定能力和环境标识。 */
+  async pairDirectly(target: Host, account: string, valid: () => boolean): Promise<Host> {
+    const source = this.host
+    const gen = this.generation
+    if (!this.canPairDirectly || !source || !account || source.id !== target.id || !target.directKind ||
+      (source.pairedAccount && source.pairedAccount !== account)) throw new Error('请先连接支持设备绑定的主机')
+    const info = await describe(target.url, target.id, 3000)
+    if (!supportsDirect(info)) throw new Error('请更新电脑端 T3 Code 后再试')
+    const active = (): boolean => gen === this.generation && this.canPairDirectly && valid()
+    if (!active()) throw new Error('连接已变化，请重试')
+    const issued = await request(source.url, '/api/auth/pairing-token', source.token, true,
+      JSON.stringify({ bindToSessionKey: true }), true, 8000, true)
+    if (!issued?.credential || !issued.id) throw new Error('主机未签发配对码')
+    try {
+      if (!active()) throw new Error('连接已变化，请重试')
+      const access = await exchangeHost(target.url, issued.credential, true)
+      const paired = directGrant({ id: target.id, label: info.label || target.label, url: target.url,
+        token: '', directKind: target.directKind, pairedAccount: account }, access)
+      if (!active()) throw new Error('连接已变化，请重试')
+      return paired
+    } catch (error) {
+      // 兑换失败时尽力撤销未消费的配对码，不把它写入本机。
+      request(source.url, '/api/auth/pairing-links/revoke', source.token, true,
+        JSON.stringify({ id: issued.id }), true, 3000, true).catch(() => {})
+      throw error
+    }
+  }
+
+  /** 续期使用同一设备密钥，只访问已核对身份的原地址。 */
+  private async renewDirect(host: SessionHost, gen: number): Promise<SessionHost> {
+    const access = await exchangeHost(host.url, host.token, true, true)
+    if (gen !== this.generation || !this.onRenew) throw new Error('连接已切换')
+    const renewed = directGrant(host, access)
+    await this.onRenew(renewed)
+    return { ...host, token: renewed.token, expiresAt: renewed.expiresAt }
+  }
+
   /** 切换主机先释放上一条连接，避免两个主机共享同一套订阅。 */
   async connect(host: Host, source?: Transport): Promise<void> {
     this.close()
@@ -296,18 +368,18 @@ export class Transport {
       throw new ConnectionError('主机未返回绑定当前设备的授权', 0, false)
     }
     return { ...host, url: base, token: access.access_token, expiresAt: Date.now() + access.expires_in * 1000,
-      serverVersion: info.serverVersion, verifiedLabel: typeof info.label === 'string' ? info.label.trim() : undefined }
+      serverVersion: info.serverVersion, supportsPairing: supportsDirect(info), verifiedLabel: typeof info.label === 'string' ? info.label.trim() : undefined }
   }
 
-  /** 在到期前重新向中继申请会话，网络暂时不可用时保留仍有效的连接。 */
+  /** 到期前分别向电脑或中继续期，网络暂时不可用时保留仍有效的连接。 */
   private scheduleRenewal(host: SessionHost, gen: number, retry = false): void {
-    if (!host.cloud || !host.expiresAt) return
+    if (!signed(host) || !host.expiresAt) return
     const remaining = host.expiresAt - Date.now()
     const delay = retry ? 10000 : Math.max(5000, remaining - 60000)
     this.renewal = setTimeout(async () => {
       if (gen !== this.generation) return
       try {
-        const updated = await this.authorizeCloud(host, gen)
+        const updated = host.pairedAccount ? await this.renewDirect(host, gen) : await this.authorizeCloud(host, gen)
         if (gen !== this.generation) return
         if (updated.url !== host.url) {
           this.disconnect(new ConnectionError('主机隧道地址已更新，正在重新连接'))
@@ -335,11 +407,15 @@ export class Transport {
       if (target.cloud && !reuse) host = await this.authorizeCloud(target, gen)
       else {
         const info = await describe(target.url, target.id)
-        host = { ...target, serverVersion: info.serverVersion }
+        host = { ...target, serverVersion: info.serverVersion, supportsPairing: supportsDirect(info) }
+        if (gen !== this.generation) return
+        if (target.pairedAccount && (target.expiresAt ?? 0) <= Date.now() + 60000) {
+          host = await this.renewDirect(host, gen)
+        }
       }
       if (gen !== this.generation) return
       this.host = host
-      const session = await request(host.url, '/api/auth/session', host.token, false, undefined, host.cloud)
+      const session = await request(host.url, '/api/auth/session', host.token, false, undefined, signed(host))
       if (gen !== this.generation) return
       if (!session?.authenticated) {
         if (host.cloud) throw new ConnectionError('主机未确认当前云端授权', 401, false)
@@ -348,7 +424,7 @@ export class Transport {
       const ticket = await issueTicket(host)
       if (gen !== this.generation) return
       let endpoint = host.url.replace(/^http/, 'ws') + '/ws?orchestrationProtocol=2&ackWindow=1&frameParts=1&wsTicket=' + encodeURIComponent(ticket)
-      if (host.cloud) {
+      if (signed(host)) {
         // RPC 升级请求的授权对象是短期票据，服务端校验的是 HTTPS GET /ws。
         endpoint += '&dpop=' + encodeURIComponent(await proof('GET', host.url + '/ws', ticket))
         if (gen !== this.generation) return
@@ -358,6 +434,11 @@ export class Transport {
     } catch (error) {
       if (gen !== this.generation) return
       const failure = connectionFailure(error)
+      if (target.pairedAccount && failure.status === 401) {
+        const expired = new ConnectionError('快速直连授权已失效，请重新配对', 401, false)
+        this.disconnect(expired)
+        throw expired
+      }
       if (reuse && (failure.status === 401 || failure.status === 404 || failure.retryable)) {
         // 隧道地址或会话发生变化时只从官方中继获取新地址与授权。
         this.host = { ...target, token: '', expiresAt: undefined }
@@ -505,7 +586,7 @@ export class Transport {
     if (!host || !this.ready) throw new Error('主机尚未连接')
     const gen = this.generation
     try {
-      const data = await request(host.url, path, host.token, false, undefined, host.cloud)
+      const data = await request(host.url, path, host.token, false, undefined, signed(host))
       if (gen !== this.generation) throw new Error('连接已切换')
       return data
     } catch (error) {
@@ -543,7 +624,8 @@ export class Transport {
   /** 发出单次 RPC。无法确认执行结果时只向上层报告，不重发命令。 */
   rpc(method: string, payload: any): Promise<any> {
     return new Promise((resolve, reject) => {
-      this.dispatch(method, payload, { complete: resolve, fail: reason => reject(new Error(reason)) })
+      this.dispatch(method, payload, { complete: resolve,
+        fail: (reason, rejected) => reject(rejected ? new RpcRejected(reason) : new Error(reason)) })
     })
   }
 
@@ -612,8 +694,11 @@ export class Transport {
     } else if (frame._tag === 'Exit') {
       this.calls.delete(id)
       clearTimeout(call.timeout)
-      if (frame.exit?._tag !== 'Success') call.fail(rpcError(frame.exit))
-      else if (call.complete) call.complete(frame.exit.value)
+      if (frame.exit?._tag !== 'Success') {
+        const causes = frame.exit?.cause
+        const rejected = Array.isArray(causes) && causes.length > 0 && causes.every(cause => cause?._tag === 'Fail')
+        call.fail(rpcError(frame.exit), rejected)
+      } else if (call.complete) call.complete(frame.exit.value)
       else call.fail('主机已结束订阅')
     }
   }

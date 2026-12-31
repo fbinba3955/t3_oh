@@ -52,7 +52,7 @@ export struct Account {
   /** 本机退出前确认，避免中断正在使用的云连接。 */
   private leave(): void {
     this.getUIContext().showAlertDialog({
-      title: '退出 T3 账号？', message: '这台设备的云连接将断开。已单独配对的主机会保留。',
+      title: '退出 T3 账号？', message: '本机会移除云连接和通过该账号创建的快速直连，手动扫码或粘贴链接的配对会保留。',
       primaryButton: { value: '取消', action: () => {} },
       secondaryButton: { value: '退出', fontColor: $r('app.color.red'), action: () => {
         this.busy = true

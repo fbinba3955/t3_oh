@@ -1,8 +1,8 @@
 import util from '@ohos.util'
 import type { Transport } from './Transport'
-import type { Detail, FolderListing, Project, PromptSuggestion, Selection, SendIds, Shell } from '../model/Types'
+import type { Detail, FolderListing, Project, PromptSuggestion, QueuedMessage, Selection, SendIds, Shell } from '../model/Types'
 import { SessionModels } from './SessionModels'
-import { SessionTimeline } from './SessionTimeline'
+import { SessionTimeline, queueCommand } from './SessionTimeline'
 import { SessionOutput } from './SessionOutput'
 
 /** 授权页仅在当前会话中复用。用户粘贴的回调地址不会缓存在对象内。 */
@@ -447,9 +447,16 @@ export class Session {
     await this.transport.rpc('orchestration.dispatchCommand', { ...fields, type, commandId })
   }
 
+  /** 对比点击与发送时的真实轮次，避免把原定的补充发给下一轮。 */
+  captureRun(threadId: string): () => boolean {
+    const epoch = this.epoch
+    const runId = this.threads.get(threadId)?.activeRunId
+    return () => epoch === this.epoch && runId === this.threads.get(threadId)?.activeRunId
+  }
+
   /** 新建会话和首条消息原子提交。已有会话的追加与排队严格区分。 */
   async send(threadId: string, projectId: string, text: string, selection: Selection, queue: boolean,
-    attachmentsJson: string = '[]', planText: string = '', ids?: SendIds): Promise<string> {
+    attachmentsJson: string = '[]', planText: string = '', ids?: SendIds, beforeDispatch?: () => void): Promise<string> {
     const epoch = this.epoch
     if (ids && (!ids.messageId || !ids.commandId || !ids.threadId || (threadId && ids.threadId !== threadId))) {
       throw new Error('待发送消息的会话标识不一致，请重新核对')
@@ -468,6 +475,7 @@ export class Session {
     if (!threadId) {
       if (!projectId) projectId = (await this.transport.rpc('projects.ensureScratch', {})).projectId
       if (epoch !== this.epoch) throw new Error('连接已变化，请重新确认项目')
+      beforeDispatch?.()
       const result = await this.transport.rpc('orchestration.launchThread', {
         commandId: ids?.commandId ?? util.generateRandomUUID(), creationSource: 'mobile',
         threadId: ids?.threadId ?? util.generateRandomUUID(),
@@ -486,6 +494,7 @@ export class Session {
     }
     const dispatchMode = queue ? { type: 'queue_after_active' } :
       runId ? { type: 'steer_active', targetRunId: runId } : { type: 'start_immediately' }
+    beforeDispatch?.()
     await this.dispatch('message.dispatch', {
       ...message, threadId, createdBy: 'user', creationSource: 'mobile', modelSelection, dispatchMode,
       ...(planId ? { sourcePlanRef: { threadId, planId } } : {}),
@@ -493,6 +502,24 @@ export class Session {
     }, ids?.commandId)
     this.sentOverRun = row.latestRunId ?? ''
     return threadId
+  }
+
+  /** 只提交文本，省略模型、上下文和附件字段以保留原值。未拿到回执时不自动重发。 */
+  async editQueued(original: QueuedMessage, text: string, current: () => boolean, onDispatch: () => void): Promise<void> {
+    const view = this.timeline
+    const epoch = this.epoch
+    if (!text.trim() || queueCommand(text, original.attachmentCount) || text === original.text) {
+      throw new Error('请输入修改后的普通文本')
+    }
+    if (!view?.canEditQueue(original)) throw new Error('排队消息已变化，请核对后重新编辑')
+    const snapshot = await this.transport.get('/api/orchestration/threads/' + encodeURIComponent(view.id) + '/bounded')
+    if (!snapshot?.projection || !current() || epoch !== this.epoch || view !== this.timeline ||
+      !view.canEditQueue(original, snapshot) || !view.canEditQueue(original)) {
+      throw new Error('会话或排队消息已变化，未提交修改')
+    }
+    const commandId = util.generateRandomUUID()
+    onDispatch()
+    await this.dispatch('queued-run.edit', { threadId: original.threadId, runId: original.runId, text }, commandId)
   }
 
   /** 限定在目标运行实例，防止中断之后刚开始的下一轮。 */

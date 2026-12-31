@@ -4,10 +4,27 @@ import { common } from '@kit.AbilityKit'
 import { util } from '@kit.ArkTS'
 import { Host } from '../protocol/Transport'
 
+/** 一次保存同一份正文、附件和发送标记，避免切换会话后只恢复其中一部分。 */
+export interface DraftSnapshot {
+  text: string
+  files: string
+  marker: string
+  preparing?: boolean
+  sent?: boolean
+}
+
 /** 主机授权独立存放在系统资产库，普通偏好中只保存主机索引。 */
 export class Store {
   private db?: preferences.Preferences
   private timer: number = -1
+
+  // 所有主机共用这份待写内容。写失败或页面切换后仍可读取最新输入。
+  private dirty = new Map<string, DraftSnapshot>()
+  private writes: Promise<void> = Promise.resolve()
+  private retryTimer: number = -1
+  private lastWarning: number = 0
+  private closed: boolean = false
+  onSaveError?: (message: string) => void
 
   /** 初始化一次设备本地偏好。 */
   init(context: common.UIAbilityContext): void {
@@ -20,7 +37,7 @@ export class Store {
   }
 
   /** 按序恢复草稿。原先直接写入的附件 JSON 可直接读取，缺块时不向调用方返回半截内容。 */
-  getLong(key: string, fallback: string = ''): string {
+  private getLong(key: string, fallback: string = ''): string {
     const index = this.get(key)
     if (!index) return fallback
     if (!/^\d+$/.test(index)) return index
@@ -34,41 +51,161 @@ export class Store {
     return count > 0 ? chunks.join('') : fallback
   }
 
-  /** 只更新发生变化的文本块，缩短或清空草稿时同步删除多余的块。 */
-  putLong(key: string, value: string): void {
+  /** 内存版本优先，包括清理失败时已确认发送的空草稿。 */
+  draft(key: string): DraftSnapshot {
+    return this.dirty.get(key) ?? {
+      text: this.getLong(key), files: this.getLong(key + '_files', '[]'), marker: this.marker(key)
+    }
+  }
+
+  /** 只读取索引，避免列表滚动时组装每个会话的长文本。 */
+  hasDraft(key: string): boolean {
+    const row = this.dirty.get(key)
+    return row ? !!row.text || row.files !== '[]' : !!this.get(key) || !!this.get(key + '_files')
+  }
+
+  /** 发送回执必须与这次保存的标识一致。 */
+  marker(key: string): string {
+    return this.dirty.get(key)?.marker ?? this.get(key + '_pending')
+  }
+
+  /** 输入只替换待写版本。防抖回调不捕获旧正文，确认发送后不能把它写回来。 */
+  stageDraft(key: string, text: string, files: string, sent: boolean = false): void {
+    this.dirty.set(key, { text, files, marker: '', sent })
+    this.schedule()
+  }
+
+  /** 预写标记只由本次发送提交。任何失败都恢复为可编辑草稿，重试仅保存本地内容。 */
+  async prepareSend(key: string, text: string, files: string, marker: string): Promise<boolean> {
+    if (this.marker(key)) return false
+    const draft: DraftSnapshot = { text, files, marker, preparing: true }
+    this.dirty.set(key, draft)
+    try {
+      await this.serialize(key, draft)
+      return this.marker(key) === marker
+    } catch {
+      if (this.dirty.get(key) === draft) this.stageDraft(key, text, files)
+      return false
+    }
+  }
+
+  /** 记录实际修改前的值。同步写入中途异常时，本轮分块不会混入下次偏好保存。 */
+  private change(key: string, value: string, undo: Map<string, string>): void {
+    const old = this.get(key)
+    if (old === value) return
+    undo.set(key, old)
+    if (value) this.db!.putSync(key, value)
+    else this.db!.deleteSync(key)
+  }
+
+  /** 沿用原分块索引，按 UTF-16 代理对边界切分长草稿和附件 JSON。 */
+  private putLong(key: string, value: string, undo: Map<string, string>): void {
     const index = this.get(key)
     const oldCount = /^\d+$/.test(index) ? Number(index) : 0
     let count = 0
     let start = 0
     while (start < value.length) {
-      // 保持之前的 1800 个 UTF-16 码元分块，遇到 emoji 等代理对时把整个字符留给下一块。
       let end = Math.min(start + 1800, value.length)
       const last = value.charCodeAt(end - 1)
       if (end < value.length && last >= 0xD800 && last <= 0xDBFF) end--
-      const part = value.slice(start, end)
-      const partKey = key + '_' + count
-      if (this.get(partKey) !== part) this.put(partKey, part)
+      this.change(key + '_' + count, value.slice(start, end), undo)
       start = end
       count++
     }
-    for (let i = count; i < oldCount; i++) this.put(key + '_' + i, '')
-    const next = count > 0 ? String(count) : ''
-    if (next !== index) this.put(key, next)
+    for (let i = count; i < oldCount; i++) this.change(key + '_' + i, '', undo)
+    this.change(key, count ? String(count) : '', undo)
   }
 
-  /** 合并连续输入触发的写入，避免每个字符刷盘。 */
-  put(key: string, value: string): void {
-    if (this.db === undefined) return
-    if (!value) this.db.deleteSync(key)
-    else this.db.putSync(key, value)
+  /** 所有刷盘串行执行。前次失败不阻塞后续重试，发送方仍能收到自身的失败。 */
+  private serialize(key?: string, draft?: DraftSnapshot): Promise<void> {
+    const write = this.writes.then(() => this.persist(key, draft))
+    this.writes = write.catch(() => {})
+    return write
+  }
+
+  /** 落盘后只移除已确认的版本，等待期间的新输入继续留在待写表中。 */
+  private async persist(key?: string, draft?: DraftSnapshot): Promise<void> {
+    const db = this.db
+    if (!db) throw new Error('本机存储尚未就绪')
+    const batch = new Map<string, DraftSnapshot>()
+    if (key && draft) {
+      if (this.dirty.get(key) !== draft) throw new Error('草稿已变化')
+      batch.set(key, draft)
+    } else {
+      this.dirty.forEach((value, id) => {
+        if (!value.preparing) batch.set(id, value)
+      })
+    }
+    const undo = new Map<string, string>()
+    try {
+      batch.forEach((row, id) => {
+        this.putLong(id, row.text, undo)
+        this.putLong(id + '_files', row.files === '[]' ? '' : row.files, undo)
+        this.change(id + '_pending', row.marker, undo)
+      })
+      await db.flush()
+      batch.forEach((row, id) => {
+        if (this.dirty.get(id) === row) this.dirty.delete(id)
+      })
+    } catch {
+      undo.forEach((value, id) => {
+        try {
+          if (value) db.putSync(id, value)
+          else db.deleteSync(id)
+        } catch {
+          // 存储仍不可写时，保留内存版本供恢复后再次提交。
+        }
+      })
+      throw new Error('草稿保存失败')
+    }
+  }
+
+  /** 合并连续输入和偏好更新，只延后普通保存。 */
+  private schedule(): void {
     clearTimeout(this.timer)
     this.timer = setTimeout(() => this.flush(), 250)
   }
 
-  /** 退到后台或离开页面时把待写数据落盘。 */
+  /** 普通偏好仍同步更新，异步刷盘与草稿写入共用顺序。 */
+  put(key: string, value: string): void {
+    if (this.db === undefined) return
+    if (!value) this.db.deleteSync(key)
+    else this.db.putSync(key, value)
+    this.schedule()
+  }
+
+  /** 离开页面时立即安排刷盘。失败只重试本地写入，提醒合并，避免持续打断输入。 */
   flush(): void {
     clearTimeout(this.timer)
-    this.db?.flush()
+    if (!this.db) return
+    this.serialize().catch(() => {
+      if (this.closed) return
+      let sent = false
+      let editing = false
+      this.dirty.forEach(row => {
+        if (row.sent) sent = true
+        else if (!row.preparing) editing = true
+      })
+      if (Date.now() - this.lastWarning > 15000) {
+        this.lastWarning = Date.now()
+        this.onSaveError?.(editing ? '草稿未保存到本机，已保留当前输入，稍后自动重试' :
+          sent ? '消息已发送，本机记录清理失败，将自动重试清理' : '本机设置保存失败，请检查存储空间')
+      }
+      if ((editing || sent) && this.retryTimer === -1) {
+        this.retryTimer = setTimeout(() => {
+          this.retryTimer = -1
+          if (this.dirty.size) this.flush()
+        }, 5000)
+      }
+    })
+  }
+
+  /** 窗口销毁时最后刷盘一次，旧实例不再定时重试，避免覆盖新窗口的修改。 */
+  close(): void {
+    this.closed = true
+    this.onSaveError = undefined
+    clearTimeout(this.retryTimer)
+    this.flush()
   }
 
   /** 以稳定环境标识查找对应的访问令牌。 */

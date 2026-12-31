@@ -25,14 +25,14 @@ export function routeLabel(host: Host): string {
 }
 
 /** 网络类型优先于耗时；普通直连不抢占已配对的内网和 Tailscale。 */
-function priority(host: Host): number {
+export function priority(host: Host): number {
   const name = routeLabel(host)
   return name === '局域网' ? 0 : name === 'Tailscale' ? 1 : host.cloud ? 3 : 2
 }
 
 /** 仅接收已认证主机发布的局域网和尾网地址。地址不包含账号凭据，也不推测设备 IP。 */
 export function reportedRoutes(host: Host, endpoints: unknown): Host[] {
-  if (!host.cloud || !Array.isArray(endpoints)) return []
+  if (!Array.isArray(endpoints)) return []
   const routes = new Map<string, Host>()
   for (const endpoint of endpoints) {
     if (typeof endpoint?.httpBaseUrl !== 'string') continue
@@ -40,7 +40,8 @@ export function reportedRoutes(host: Host, endpoints: unknown): Host[] {
       const base = url.URL.parseURL(endpoint.httpBaseUrl)
       if (!['http:', 'https:'].includes(base.protocol) || !base.hostname || base.username || base.password) continue
       const address = base.protocol + '//' + base.host
-      const item: Host = { id: host.id, label: host.label, url: address, token: '', cloud: true }
+      // 仅账号会话可借用临时授权。直连发现的其他地址仅供配对，不能沿用当前线路的令牌。
+      const item: Host = { id: host.id, label: host.label, url: address, token: '', cloud: host.cloud }
       const kind = routeLabel({ ...item, cloud: false })
       if (kind !== '局域网' && kind !== 'Tailscale') continue
       item.directKind = endpoint.kind === 'tailnet' || kind === 'Tailscale' ? 'tailnet' : 'lan'
@@ -65,12 +66,34 @@ export interface RouteResult {
   delay: number
 }
 
-/** 同时检测所有候选线路，计时只包含环境查询，不把登录时间计入网络延迟。 */
-export async function probeRoutes(routes: Host[]): Promise<RouteResult[]> {
-  const results = await Promise.all(routes.map(async (host): Promise<RouteResult> => {
-    return { host, delay: await Transport.measure(host) }
-  }))
-  return results.sort((a, b) => priority(a.host) - priority(b.host) || a.delay - b.delay)
+/** 直连可用后只留短暂的同组择优时间，不等待慢线路超时。-2 表示仍在探测。 */
+export async function probeRoutes(routes: Host[], report: (result: RouteResult) => void): Promise<RouteResult[]> {
+  if (!routes.length) return []
+  return new Promise<RouteResult[]>(resolve => {
+    const results: RouteResult[] = []
+    let timer: number | undefined
+    let done = false
+    /** 优先返回已测通的直连，未完成的地址仍可在首选握手失败时尝试。 */
+    const finish = (): void => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      const ordered = results.slice().sort((a, b) => priority(a.host) - priority(b.host) || a.delay - b.delay)
+      const pending = routes.filter(h => !results.some(r => r.host === h)).map(host => ({ host, delay: -2 }))
+      resolve(ordered.filter(r => priority(r.host) < 3).concat(pending, ordered.filter(r => priority(r.host) === 3)))
+    }
+    for (const host of routes) {
+      Transport.measure(host).then(delay => {
+        const result = { host, delay }
+        results.push(result)
+        report(result)
+        if (results.length === routes.length) finish()
+        else if (!done && delay >= 0 && priority(host) < 3 && timer === undefined) {
+          timer = setTimeout(finish, priority(host) === 0 ? 40 : 160)
+        }
+      })
+    }
+  })
 }
 
 /** 新线路单独完成认证和 WebSocket 握手。失败时取消候选连接的重试，不影响当前线路。 */
@@ -84,14 +107,15 @@ export class RouteAttempt {
   }
 
   /** 成功后将连接所有权交给调用方，不触发任何消息写入。 */
-  async open(host: Host, relay: CloudRelay, source?: Transport): Promise<Transport | undefined> {
+  async open(host: Host, relay: CloudRelay, source?: Transport, directTimeout = 6500): Promise<Transport | undefined> {
     const candidate = new Transport(() => {})
+    candidate.onRenew = source?.onRenew
     this.candidate = candidate
     if (host.cloud) candidate.setRelay(relay)
     let timer: number | undefined
     try {
       const timeout = new Promise<void>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('线路连接超时')), host.cloud ? 25000 : 6500)
+        timer = setTimeout(() => reject(new Error('线路连接超时')), host.cloud ? 25000 : directTimeout)
       })
       await Promise.race([candidate.connect(host, source), timeout])
       if (candidate.connected && this.candidate === candidate) return candidate

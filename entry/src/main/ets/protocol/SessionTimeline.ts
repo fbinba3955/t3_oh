@@ -1,6 +1,38 @@
 import { mediaJson, htmlJson } from './SessionMedia'
 import { storedOutput } from './SessionOutput'
-import type { BackgroundSummary, BackgroundTask, Detail, Message, Question } from '../model/Types'
+import type { BackgroundSummary, BackgroundTask, Detail, Message, Question, QueuedMessage } from '../model/Types'
+
+/** 沿用上游命令判定，保留以绝对路径开头的普通消息。 */
+export function queueCommand(text: string, attachmentCount: number): boolean {
+  return !attachmentCount && /^\/[\w:-]+(?:\s|$)/u.test(text.trim())
+}
+
+/** 仅允许普通用户排队文本。任务、来宾、通知、计划和自动续跑仍只读。 */
+function queueItem(run: any, msg: any): QueuedMessage {
+  const text = msg?.text ?? ''
+  const editable = run.status === 'queued' && !run.startedAt && !!run.id && !!run.userMessageId &&
+    msg?.id === run.userMessageId && msg.threadId === run.threadId && (!msg.runId || msg.runId === run.id) &&
+    msg.role === 'user' && msg.createdBy === 'user' && ['web', 'mobile'].includes(msg.creationSource) &&
+    !msg.streaming && !msg.notification && !msg.scheduledTaskId && !msg.context?.guest && !msg.delegatedCompletion &&
+    !msg.senderThreadId && !msg.linkedSender && !msg.workflowScript && !msg.askingProviderThreadId && !msg.idleCompaction &&
+    !run.sourcePlanRef && !run.delegatedTaskId && !run.delegatedCompletion && !run.outputSchema &&
+    !run.restartContinuationOfRunId && !run.manualContinuationOfRunId && !run.usageLimitContinuationOfRunId &&
+    !!text.trim() && !queueCommand(text, msg.attachments?.length ?? 0)
+  return {
+    threadId: run.threadId, runId: run.id, userMessageId: run.userMessageId, status: run.status, text,
+    model: run.modelSelection?.model ?? '', provider: run.providerInstanceId ?? run.modelSelection?.instanceId ?? '',
+    attachmentCount: msg?.attachments?.length ?? 0, editable,
+    // 不含排队位置，前一条开跑时仍可编辑本条。模型、附件和正文均以原消息为准。
+    revision: JSON.stringify([msg?.updatedAt, run.modelSelection?.model, msg?.attachments?.map((a: any) => a.id)])
+  }
+}
+
+/** 主机尚无原子版本条件，提交前同时核对最近投影和实时订阅。 */
+export function sameQueuedMessage(original: QueuedMessage, live?: QueuedMessage): boolean {
+  return original.editable && !!live?.editable && live.status === 'queued' && live.threadId === original.threadId &&
+    live.runId === original.runId && live.userMessageId === original.userMessageId && live.text === original.text &&
+    live.revision === original.revision && live.provider === original.provider
+}
 
 /** 命令、工具及报错在阅读区只展示内容，不自动执行。 */
 function asText(value: any): string {
@@ -733,6 +765,17 @@ export class SessionTimeline {
     return true
   }
 
+  /** 单独检查待编辑轮次，不用校验快照覆盖当前时间线或阅读位置。 */
+  canEditQueue(original: QueuedMessage, snapshot?: any): boolean {
+    if (!this.ready || original.threadId !== this.id) return false
+    const data = snapshot?.projection
+    if (snapshot && data?.thread?.id !== this.id) return false
+    const run = data ? data.runs.find((r: any) => r.id === original.runId) : this.runs.get(original.runId)
+    const msg = data ? data.messages.find((m: any) => m.id === original.userMessageId) :
+      this.messages.get(original.userMessageId)
+    return !!run && !!msg && sameQueuedMessage(original, queueItem(run, msg))
+  }
+
   /** 以服务端队列为准，已排队的文字不在会话中再显示一次。 */
   detail(): Detail {
     const messages: Message[] = []
@@ -741,7 +784,7 @@ export class SessionTimeline {
     const waiting = Array.from(this.runs.values()).filter(run => run.status === 'queued')
       .sort((a, b) => (a.queuePosition ?? a.ordinal) - (b.queuePosition ?? b.ordinal))
     const queued = new Set(waiting.map(run => run.userMessageId))
-    const queue = waiting.map(run => this.messages.get(run.userMessageId)?.text || '附件消息')
+    const queue = waiting.map(run => queueItem(run, this.messages.get(run.userMessageId)))
     // 主动发起的 /compact 在首条压缩事件抵达前也只能排队。自动压缩则由服务商能力决定。
     const provider = this.providerThreads.get(this.providerThreadId)
     const active = Array.from(this.runs.values()).find(run =>

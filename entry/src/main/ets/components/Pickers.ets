@@ -11,14 +11,15 @@ import { HostFolderPicker } from './HostFolderPicker'
 /** 同一类型配对过多个地址时增加地址说明，主机令牌始终不进入菜单。 */
 function routeName(vm: Client, host: Host): string {
   const name = routeLabel(host)
-  return vm.routes.filter(row => routeLabel(row) === name).length > 1 ? name + ' · ' + host.url : name
+  const matching = vm.routes.concat(vm.directChoices).filter(row => routeLabel(row) === name)
+  return matching.some(row => routeKey(row) !== routeKey(host)) ? name + ' · ' + host.url : name
 }
 
 /** 只显示真实检测结果，未测速的线路不填充延迟。 */
 function routeHint(vm: Client, host: Host): string {
   const delay = vm.routeDelays.get(routeKey(host))
   const hint = delay === undefined ? '' : delay < 0 ? '未测通' : delay + ' ms'
-  return [hint, vm.isCurrentRoute(host) ? '✓' : ''].filter(s => !!s).join('  ')
+  return [!host.cloud ? '已配对' : '', hint, vm.isCurrentRoute(host) ? '✓' : ''].filter(s => !!s).join('  ')
 }
 
 /** 菜单右侧用同色对号标记当前连接，重复点击不打断正在运行的会话。 */
@@ -30,6 +31,16 @@ function hostChoice(vm: Client, host: Host) {
     .labelFont({ weight: vm.isCurrentRoute(host) ? FontWeight.Bold : FontWeight.Regular })
     .accessibilitySelected(vm.isCurrentRoute(host))
     .onClick(() => vm.selectHost(host))
+}
+
+/** 直接配对单独提供操作，点击线路本身仍只做切换。 */
+@Builder
+function pairingItems(peer: Client) {
+  ForEach(peer.directChoices, (host: Host) => {
+    MenuItem({ content: routeName(peer, host),
+      labelInfo: peer.pairingDirect ? '配对中…' : peer.canBindRoute ? '直接配对' : '扫码配对' })
+      .enabled(!peer.pairingDirect).onClick(() => peer.offerDirect(host))
+  }, (host: Host) => 'pair:' + routeKey(host))
 }
 
 /** 同一主机可分别通过直连和云端访问。菜单末项始终保留完整配对与管理入口。 */
@@ -50,12 +61,23 @@ export function quickHostMenu(vm: Client) {
           MenuItem({ content: '重新加载云主机' }).onClick(() => vm.syncCloud())
         }
       }
+      ForEach(vm.members, (peer: Client) => {
+        if (peer.routes.length > 1 || peer.directChoices.length) {
+          MenuItemGroup({ header: peer.displayName + ' · 线路' }) {
+            ForEach(peer.routes, (host: Host) => {
+              hostChoice(peer, host)
+            }, (host: Host) => routeKey(host) + routeHint(peer, host))
+            pairingItems(peer)
+          }
+        }
+      }, (peer: Client) => 'direct:' + peer.instanceKey)
     } else {
       if (vm.current) {
         MenuItemGroup({ header: '当前主机 · ' + vm.current.label }) {
           ForEach(vm.routes, (host: Host) => {
             hostChoice(vm, host)
           }, (host: Host) => routeKey(host) + routeHint(vm, host))
+          pairingItems(vm)
           MenuItem({ content: vm.refreshingRoutes ? '正在检测线路…' : '刷新线路',
             startIcon: $r('sys.symbol.arrow_clockwise') })
             .enabled(!vm.refreshingRoutes).onClick(() => vm.refreshRoutes())
@@ -68,7 +90,7 @@ export function quickHostMenu(vm: Client) {
           }, (host: Host) => routeKey(host) + host.label)
         }
       }
-      if (vm.cloudHosts.some(host => host.id !== vm.current?.id) || vm.cloudError) {
+      if (vm.allowCloud && (vm.cloudHosts.some(host => host.id !== vm.current?.id) || vm.cloudError)) {
         MenuItemGroup({ header: vm.syncing ? '云端中继 · 同步中' : '云端中继' }) {
           ForEach(vm.cloudHosts.filter(h => h.id !== vm.current?.id), (host: Host) => {
             hostChoice(vm, host)

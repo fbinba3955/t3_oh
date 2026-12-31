@@ -7,6 +7,7 @@ import { Tasks } from '../tasks/Tasks'
 import { Settings } from './Settings'
 import { Usage } from './Usage'
 import { Chat } from './Chat'
+import { QueueEditor } from '../components/QueueEditor'
 import { common } from '@kit.AbilityKit'
 import { commonEventManager } from '@kit.BasicServicesKit'
 import { EntryRoute } from '../model/EntryRoute'
@@ -15,6 +16,7 @@ import { FrameCallback, KeyboardAvoidMode, SymbolGlyphModifier, window } from '@
 import { HdsTabs, hdsMaterial } from '@kit.UIDesignKit'
 import deviceInfo from '@ohos.deviceInfo'
 import { Client } from '../model/Client'
+import { routeLabel } from '../protocol/Routes'
 import { Thread } from '../model/Types'
 import { Pair } from './Pair'
 
@@ -232,6 +234,27 @@ struct Index {
     this.vm.store.flush()
   }
 
+  /** 确认时列出具体电脑及授权地址，返回或点空白处不会创建任何凭据。 */
+  @Monitor('vm.pairOffer')
+  private showDirectOffer(): void {
+    const peer = this.vm.members.find(p => p.instanceKey === this.vm.pairOffer)
+    if (!peer) return
+    const routes = this.vm.offerRoutes
+    const labels = routes.map(h => routeLabel(h) + ' · ' + h.url).join('\n')
+    const answer = (accept: boolean): void => {
+      if (this.vm.pairOffer === peer.instanceKey && this.vm.offerRoutes === routes) {
+        peer.confirmDirect(accept).catch(() => this.vm.routeTip = '快速直连配对失败，请重新选择线路')
+      }
+    }
+    this.getUIContext().showAlertDialog({
+      title: '启用快速直连？',
+      message: peer.displayName + '\n' + labels + '\n\n为可用地址分别添加本机授权。下次启动优先直连，电脑可在「共享与访问」撤销授权。',
+      primaryButton: { value: '暂不启用', action: () => answer(false) },
+      secondaryButton: { value: '授权并启用', action: () => answer(true) },
+      cancel: () => answer(false)
+    })
+  }
+
   /** 手动刷新关闭菜单后仍给出结果，自动切网不打断阅读。 */
   @Monitor('vm.routeTip')
   private showRouteTip(): void {
@@ -241,7 +264,10 @@ struct Index {
   /** 按视觉层级处理系统返回，不结束主机任务。 */
   onBackPress(): boolean {
     if (this.vm.error) this.vm.error = ''
-    else if (this.vm.overlay) {
+    else if (this.vm.queueEdit) {
+      if (!this.vm.queueEdit.saving && this.vm.queueEdit.text === this.vm.queueEdit.item.text) this.vm.queueEdit = null
+      else if (!this.vm.queueEdit.saving) this.getUIContext().getPromptAction().showToast({ message: '请保存或取消本次修改' })
+    } else if (this.vm.overlay) {
       this.vm.overlay = ''
       this.vm.link = ''
     } else if (this.vm.target.workspace) {
@@ -735,6 +761,9 @@ struct Index {
         } else if (this.vm.overlay) {
           this.picker()
         }
+      }
+      if (this.vm.queueEdit && this.vm.ready) {
+        QueueEditor({ vm: this.vm, edit: this.vm.queueEdit })
       }
       if (this.vm.error) {
         Text(this.vm.error + '   ×').fontSize(14).fontColor($r('app.color.red')).padding(15)

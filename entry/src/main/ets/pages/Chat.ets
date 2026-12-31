@@ -2,7 +2,7 @@ import { common } from '@kit.AbilityKit'
 import { vibrator } from '@kit.SensorServiceKit'
 import { LengthMetrics } from '@kit.ArkUI'
 import { Client, copyChoice, modeLabel, ReadingPosition } from '../model/Client'
-import { Detail, Message, PromptSuggestion, Thread } from '../model/Types'
+import { Detail, Message, PromptSuggestion, QueuedMessage, Thread } from '../model/Types'
 import { Chip, GlassPanel, HeaderFade, IconBtn, LoadingRows, LuminousTitle } from '../components/Shared'
 import { MessageCard } from '../messages/MessageCard'
 import { groupTools, TimelineRows } from '../messages/ToolGroups'
@@ -948,15 +948,29 @@ export struct Chat {
         SymbolGlyph($r('sys.symbol.clock')).fontSize(13).fontColor([$r('app.color.blue')])
         Text('排队中 (' + this.vm.detail.queue.length + ')').fontSize(12).fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.blue'))
-        Text(this.queueOpen ? '' : this.vm.detail.queue[0]).layoutWeight(1).maxLines(1)
+        Text(this.queueOpen ? '' : this.vm.detail.queue[0]?.text || '附件消息').layoutWeight(1).maxLines(1)
           .fontSize(12).fontColor($r('app.color.blue')).textOverflow({ overflow: TextOverflow.Ellipsis })
         Text(this.queueOpen ? '收起' : '查看').fontWeight(FontWeight.Bold).fontSize(12).fontColor($r('app.color.blue'))
       }.width('100%').height(29).onClick(() => { this.queueOpen = !this.queueOpen })
       if (this.queueOpen) {
         Scroll() {
-          Text(this.vm.detail.queue.join('\n')).width('100%').fontSize(13).lineHeight(20)
-            .fontColor($r('app.color.text')).copyOption(CopyOptions.LocalDevice)
-        }.width('100%').constraintSize({ maxHeight: this.shortPage ? 42 : 110 }).margin({ bottom: 6 })
+          Column({ space: 4 }) {
+            ForEach(this.vm.detail.queue, (item: QueuedMessage) => {
+              Row({ space: 6 }) {
+                Text(item.text || '附件消息').layoutWeight(1).fontSize(13).lineHeight(20)
+                  .fontColor($r('app.color.text')).copyOption(CopyOptions.LocalDevice)
+                if (item.editable) {
+                  IconBtn({ icon: $r('sys.symbol.square_and_pencil'), label: '编辑排队消息', diameter: 30,
+                    action: () => {
+                      this.editor.stopEditing()
+                      this.vm.beginQueueEdit(item)
+                    } }).enabled(this.vm.canInteract)
+                }
+              }.width('100%').alignItems(VerticalAlign.Top)
+            }, (item: QueuedMessage) => JSON.stringify([item.runId, item.userMessageId, item.text,
+              item.revision, item.provider, item.editable]))
+          }.width('100%')
+        }.width('100%').constraintSize({ maxHeight: this.shortPage ? 70 : 146 }).margin({ bottom: 6 })
       }
     }.width('100%').padding({ left: 9, right: 9 }).backgroundColor($r('app.color.tint')).borderRadius(11)
       .border({ width: 0.65, color: $r('app.color.blueLine') })

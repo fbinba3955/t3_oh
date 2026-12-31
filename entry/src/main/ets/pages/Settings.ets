@@ -189,6 +189,30 @@ export struct Settings {
     }.width('100%').constraintSize({ minHeight: 52 })
   }
 
+  /** 各台电脑共用本机选线偏好，线路开关不删除配对。 */
+  @Builder
+  private routeOptions() {
+    GroupLabel({ title: '连接与线路', note: '本机偏好' })
+    Column() {
+      this.switchLine($r('sys.symbol.sort'), '优先使用直连', () => this.vm.preferDirect,
+        (on: boolean) => this.vm.changeRoutes('preferDirect', on))
+      this.line()
+      this.switchLine($r('sys.symbol.wifi'), '使用局域网', () => this.vm.allowLan,
+        (on: boolean) => this.vm.changeRoutes('allowLan', on))
+      this.line()
+      this.switchLine($r('sys.symbol.link'), '使用 Tailscale', () => this.vm.allowTailnet,
+        (on: boolean) => this.vm.changeRoutes('allowTailnet', on))
+      this.line()
+      this.switchLine($r('sys.symbol.cloud'), '允许 T3 Connect 备用连接', () => this.vm.allowCloud,
+        (on: boolean) => this.vm.changeRoutes('allowCloud', on))
+      this.line()
+      this.switchLine($r('sys.symbol.arrow_clockwise'), '自动检测网络变化', () => this.vm.autoNetwork,
+        (on: boolean) => this.vm.changeRoutes('autoNetwork', on))
+      Text('启动时同时尝试已配对的局域网和 Tailscale，先连上就使用。关闭备用连接后，仅使用独立配对的线路。')
+        .fontSize(12).lineHeight(18).fontColor($r('app.color.muted')).width('100%').padding({ bottom: 12 })
+    }.panel()
+  }
+
   /** 隐藏底栏入口后，仍可从设置查看主机用量与任务。 */
   @Builder
   private overview() {
@@ -240,6 +264,7 @@ export struct Settings {
         this.link($r('sys.symbol.list_checkmask'), $r('app.color.violet'), $r('app.color.violetBg'), '主机任务',
           () => '查看后台活动与定时任务', () => { this.vm.tab = 1 })
       }.panel()
+      this.routeOptions()
       GroupLabel({ title: '新会话默认值', note: '当前主机' })
       Column() {
         this.link($r('sys.symbol.message'), $r('app.color.blue'), $r('app.color.tint'), '服务商与模型',

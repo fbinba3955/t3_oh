@@ -19,9 +19,13 @@ Open an existing thread or start one with or without a project. On subsequent la
 
 ### Choosing a route
 
-After connecting through T3 Connect, the app checks the LAN and Tailscale addresses advertised by that computer. It verifies the host identity and reuses your account authorization. You do not need to pair each advertised address separately.
+By default, T3oh tries each computer’s paired LAN and Tailscale addresses **at the same time** on startup. The first connection to authenticate and open a WebSocket wins. Each attempt has a 3.5-second timeout. T3 Connect is the fallback when no paired route is available or all direct attempts fail.
 
-Tap the host name and **刷新线路** to check again, or select a route manually. The app prefers LAN, then Tailscale, other direct routes and finally T3 Connect. Within each group it tries the lowest latency first. It keeps the current connection until the new one is ready.
+1. **Pair once.** If you first connected through T3 Connect, a supported host can offer **启用快速直连** (Quick direct pairing). Review the computer and addresses, then tap **授权并启用** to pair the reachable addresses. The app saves each grant in HarmonyOS secure storage and renews it directly with the computer.
+2. **Add another route.** Tap the host name in the upper left. Even while connected over LAN, you can find a Tailscale address advertised by the same computer. Choose **直接配对** to authorize it without interrupting the active direct connection. If the menu shows **扫码配对**, use a QR code or a full pairing link from the computer. Each address needs its own pairing to work independently of T3 Connect.
+3. **Switch or refresh.** Choose a paired route in the host menu to switch after it connects. Use **刷新线路** to rediscover addresses over the current connection. In multi-host mode, each computer has its own route menu.
+
+Under **设置 → 连接与线路**, choose whether to prefer direct connections, enable LAN or Tailscale, detect network changes or allow T3 Connect as a fallback. Pair a direct address before disabling the fallback. Signing out removes quick pairings created through that account from this device. Pairings made with a QR code or pasted link remain.
 
 Open **连接电脑主机** to see the active route, connection status, reported T3 Code version and last connection time. When the host is offline, saved version details are labeled as cached.
 
@@ -88,6 +92,8 @@ Finishing a run leaves the thread in Latest. Marking it as settled hides it from
 
 ### Conversations, diffs and tasks
 
+- **Edit a queued message** — Tap **查看** beside **排队中**, then the pencil next to an editable user message. Saving changes only its text. The model, attachments, queue position and current draft stay intact. If the host has started, removed or changed the message, copy your edits from the dialog.
+- **Drafts and send confirmation** — T3oh saves text and attachment references as you type. Before sending, it also saves the message identifiers. If that write fails, the draft stays editable and the message stays on the device. If the connection drops before the host confirms receipt, T3oh checks the original message ID and never resends automatically. If **发送待确认** remains, check the conversation on the computer before tapping **已核对**.
 - **Thread links** — Once a reply finishes, tap a plain `t3-thread://v2/…` link to open a known, unarchived thread on any selected host. Addresses in code blocks stay as text.
 - **Multiple choice** — Questions show the maximum number of selections when the host sets a limit. If the limit drops after reconnecting, your choices stay selected so you can remove extras before submitting.
 - **Diffs** — Under **设置 → 代码差异**, choose whether to follow the host’s whitespace setting, ignore whitespace or show it. You can also collapse files by default and toggle colors for added and removed lines. Change whitespace handling directly in the workspace or tap a file header to collapse it. Totals include collapsed files.
@@ -117,7 +123,8 @@ On a physical device, HarmonyOS presents the [T3oh privacy policy](https://agree
 The main flow has been tested for 78 of the 83 features on the original checklist. Checks covered emulators, a physical tablet and a foldable phone. On the foldable, checks included system consent, opening the hosted policy, reconnecting over Tailscale and syncing with the screen off.
 
 - **Threads** — A foldable phone showed the transition from both disk and memory previews to live messages. Emulator checks covered both swipe directions, copying the thread ID and opening the long-press menu. Pinning, settling and undoing these actions by swipe still need device verification.
-- **Multi-host mode** — The signed debug build installed on a foldable phone and opened the thread list. Simultaneous connections, sending to the correct host and reconnecting individual hosts still need end-to-end verification.
+- **Multi-host and direct connections** — A foldable phone showed two computers online over LAN. After the route discovery update, logs showed a Tailscale address for each computer. Pairing the second route, startup with both routes available, cloud fallback, credential renewal and delivery to the intended host still need end-to-end checks.
+- **Drafts and queued edits** — Storage failures, lost acknowledgments and simultaneous edits from two devices still need verification. The app checks the host queue before saving. Another device can still change the item between that check and the write.
 - **Thread list layout** — The signed debug build installed on a foldable phone. Project icons, status dots and scrolling behind the floating bar at 600–839 vp still need visual checks on the device.
 - **Model picker** — Speed changes and synchronization with the host still need device verification.
 - **Headers** — On a foldable phone in dark mode, scrolling and returning to the top worked in Threads, Usage, Settings and the connection screen. Switching between Quotas, Token and Cost also worked. The Host Tasks list fit on one screen, so only its transparent header was verified.

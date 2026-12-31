@@ -189,11 +189,25 @@ export interface Message {
   mcpProviderThreadId?: string
   mcpNoticeAt?: number
 }
+/** 排队编辑绑定主机轮次与原消息，文字相同或队列重排时仍能精确定位。 */
+export interface QueuedMessage {
+  threadId: string
+  runId: string
+  userMessageId: string
+  status: string
+  text: string
+  model: string
+  provider: string
+  attachmentCount: number
+  revision: string
+  editable: boolean
+}
+
 export interface Detail {
   id: string
   messages: Message[]
   older: boolean
-  queue: string[]
+  queue: QueuedMessage[]
   context?: string
   compacting?: boolean
   compactionBlocksSteering?: boolean
