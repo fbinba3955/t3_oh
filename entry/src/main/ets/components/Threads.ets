@@ -9,6 +9,8 @@ import { copyLocalText } from '../messages/MessageText'
 const THREAD_FILTERS: string[] = ['全部会话', '运行中', '等待操作', '已搞定', '置顶']
 // 快捷分组和菜单使用同一筛选项，置顶状态始终来自主机。
 const PINNED_FILTER: number = 4
+// 中屏左栏导航占用 58 vp，另含上方 10 vp 间距和下方 12 vp 边距。
+const SIDEBAR_DOCK_SPACE: number = 58 + 10 + 12
 // v0.1.18 ProviderRequestKind 为审批类型，未识别的运行中请求只计入待办总数。
 const APPROVAL_KINDS: string[] = ['command', 'file-read', 'file-change', 'mcp-elicitation', 'permission']
 
@@ -223,7 +225,7 @@ export struct Threads {
       }
       Text(this.totalLabel).fontSize(12).fontColor($r('app.color.hint')).textAlign(TextAlign.Center)
         .width('100%').minFontSize(10).maxFontSize(12).maxLines(2)
-    }.width('100%').padding({ top: 28, bottom: this.browsing || this.vm.width >= 840 ? 36 : 110 })
+    }.width('100%').padding({ top: 28, bottom: !this.browsing && this.vm.width < 600 ? 110 : 36 })
   }
 
   /** 归档列表保持独立，退出归档后自动恢复铃铛模式。 */
@@ -1184,7 +1186,9 @@ export struct Threads {
           })
       }
     }.width('100%').height('100%').padding({ left: this.vm.width < 600 ? 16 : 12,
-      right: this.vm.width < 600 ? 16 : 12, top: this.topInset + (this.underTitle ? 0 : 64) })
+      right: this.vm.width < 600 ? 16 : 12, top: this.topInset + (this.underTitle ? 0 : 64),
+      // 左栏直接让出导航区域，滚动中也不会遮住会话。手机仍由列表末尾留白。
+      bottom: !this.browsing && this.vm.width >= 600 && this.vm.width < 840 ? SIDEBAR_DOCK_SPACE : 0 })
       .onSizeChange((_old: SizeOptions, size: SizeOptions) => { this.listHeight = Number(size.height) })
       .linearGradientBlur(this.underTitle ? this.titleBlur : 0, titleBlurMask(this.topInset + 56, this.listHeight))
   }

@@ -1,6 +1,5 @@
-import { LengthMetrics } from '@kit.ArkUI'
 import { Client, copyChoice, defaults, modeLabel } from '../model/Client'
-import { ModelChoice, Project, Selection } from '../model/Types'
+import { ModelChoice, Project, Selection, SpeedTier } from '../model/Types'
 import { Host } from '../protocol/Transport'
 import { routeKey, routeLabel } from '../protocol/Routes'
 import { Quota, readQuota } from '../workspace/WorkspaceData'
@@ -376,6 +375,14 @@ function effortLabel(effort: string): string {
   return effort.charAt(0).toUpperCase() + effort.slice(1)
 }
 
+/** 仅翻译已知速度名称，主机新增的档位沿用其原始名称。 */
+function speedLabel(item: SpeedTier): string {
+  if (item.id === 'default' || item.label === 'Standard') return '标准'
+  if (item.id === 'fast' || item.id === 'priority' || item.label === 'Fast') return '快速'
+  if (item.id === 'ultrafast' || item.label === 'Ultrafast') return '极速'
+  return item.label
+}
+
 /** 权限文案说明执行差异，不把某一服务商的行为承诺给其他实例。 */
 function modeHint(mode: string): string {
   if (mode === 'auto-accept-edits') return '允许直接修改文件'
@@ -428,14 +435,9 @@ export struct ModelPicker {
     })
   }
 
-  /** 使用实例自己的首个用量窗口，具体时间范围同时展示。 */
-  private usage(provider: string): Quota | undefined {
-    return this.quota.find(item => item.id === provider || item.id.startsWith(provider + '/'))
-  }
-
-  /** 数据缺失时不填充估算进度。 */
+  /** 沿用实例首个额度窗口，缺少数据时不展示百分比。 */
   private remaining(provider: string): number {
-    return this.usage(provider)?.remaining ?? -1
+    return this.quota.find(item => item.providerId === provider)?.remaining ?? -1
   }
 
   /** 选择服务商时联动刷新右侧可选模型。 */
@@ -444,7 +446,7 @@ export struct ModelPicker {
     return this.vm.shell.models.filter(m => m.provider === this.choice.provider)
   }
 
-  /** 当前模型决定可选推理级别。 */
+  /** 当前模型决定可选推理等级与速度。 */
   @Computed
   get model(): ModelChoice | undefined {
     return this.models.find(m => m.model === this.choice.model)
@@ -456,7 +458,7 @@ export struct ModelPicker {
     return this.vm.width >= 720 && !this.draft
   }
 
-  /** 切换实例后清除原实例的推理参数，点击当前选项不重置推理等级。 */
+  /** 切换模型或实例后重新使用主机默认档位，重复点击当前模型保留选择。 */
   private choose(m: ModelChoice): void {
     if (this.choice.provider === m.provider && this.choice.model === m.model) return
     this.choice = { provider: m.provider, model: m.model, effort: '', mode: this.choice.mode, plan: this.choice.plan }
@@ -484,6 +486,7 @@ export struct ModelPicker {
     const next = copyChoice(this.choice)
     if (field === 'mode') next.mode = value
     else if (field === 'effort') next.effort = value
+    else if (field === 'speed') next.speed = value
     else next.plan = !next.plan
     this.choice = next
   }
@@ -491,7 +494,7 @@ export struct ModelPicker {
   /** 文字段复用时从选择器读取当前状态，保持实时选中效果。 */
   @Builder
   private segment(text: string, selected: () => boolean, change: () => void) {
-    Text(text).fontSize(13).fontWeight(FontWeight.Medium)
+    Text(text).fontSize(13).fontWeight(FontWeight.Medium).maxLines(1)
       .fontColor(selected() ? $r('app.color.segText') : $r('app.color.muted'))
       .padding({ left: 9, right: 9, top: 7, bottom: 7 }).borderRadius(17)
       .backgroundColor(selected() ? $r('app.color.segActive') : Color.Transparent)
@@ -538,7 +541,7 @@ export struct ModelPicker {
     }.width('100%').padding({ left: 3, right: 3, top: 3 })
   }
 
-  /** 同名服务商也显示独立实例标识，额度和进度仅来自主机。 */
+  /** 同名服务商保留实例标识，剩余额度以三色百分比提示。 */
   @Builder
   private provider(m: ModelChoice) {
     Column({ space: 6 }) {
@@ -548,9 +551,11 @@ export struct ModelPicker {
           .fontColor($r('app.color.text')).textOverflow({ overflow: TextOverflow.Ellipsis })
         if (this.remaining(m.provider) >= 0) {
           Text(this.remaining(m.provider) + '%').fontSize(11).fontWeight(FontWeight.Medium)
-            .fontColor(this.remaining(m.provider) < 25 ? $r('app.color.orange') : $r('app.color.green'))
+            .fontColor(this.remaining(m.provider) < 20 ? $r('app.color.red') :
+              this.remaining(m.provider) <= 50 ? $r('app.color.orange') : $r('app.color.green'))
             .padding({ left: 6, right: 6, top: 2, bottom: 2 }).borderRadius(12)
-            .backgroundColor(this.remaining(m.provider) < 25 ? $r('app.color.warning') : $r('app.color.success'))
+            .backgroundColor(this.remaining(m.provider) < 20 ? $r('app.color.dangerBg') :
+              this.remaining(m.provider) <= 50 ? $r('app.color.warning') : $r('app.color.success'))
         }
       }.width('100%')
       Row({ space: 5 }) {
@@ -558,18 +563,7 @@ export struct ModelPicker {
         Text(m.provider).fontSize(12).fontColor($r('app.color.muted')).maxLines(1).layoutWeight(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
       }.width('100%')
-      if (this.remaining(m.provider) >= 0) {
-        Text((this.usage(m.provider)?.label || '额度') + ' · 剩余额度')
-          .fontSize(11).fontColor($r('app.color.hint')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        Progress({ value: this.remaining(m.provider), total: 100, type: ProgressType.Linear }).width('100%')
-          .color(this.remaining(m.provider) < 25 ? $r('app.color.orange') : $r('app.color.green'))
-          .backgroundColor($r('app.color.line')).style({ strokeWidth: 4 })
-      } else {
-        Text(this.usage(m.provider)?.label ?? '主机暂无额度数据').fontSize(11).fontColor($r('app.color.hint'))
-          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-      }
-    }.width('100%').alignItems(HorizontalAlign.Start).padding(12).borderRadius(16)
-      .constraintSize({ minHeight: this.split ? 84 : 90 })
+    }.width('100%').alignItems(HorizontalAlign.Start).padding(10).borderRadius(16)
       .backgroundColor(this.choice.provider === m.provider ? $r('app.color.tint') : $r('app.color.panel'))
       .border({ width: 0.8, color: this.choice.provider === m.provider ? $r('app.color.blue') : $r('app.color.line') })
       .onClick(() => {
@@ -593,18 +587,14 @@ export struct ModelPicker {
     }.width('100%')
   }
 
-  /** 使用实际的推理档位作为模型说明，避免给主机未声明的能力加标签。 */
+  /** 模型行只显示名称，档位在列表下方独立选择。 */
   @Builder
   private modelRow(m: ModelChoice) {
     Row({ space: 8 }) {
-      Column({ space: 4 }) {
-        Text(m.model).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.text')).maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-        Text(m.efforts.length ? m.efforts.map(effortLabel).join(' · ') : m.label)
-          .fontSize(12).fontColor($r('app.color.hint')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+      Text(m.model).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.text')).maxLines(1)
+        .layoutWeight(1).textOverflow({ overflow: TextOverflow.Ellipsis })
       selectionDot(() => this.choice.model === m.model && this.choice.provider === m.provider)
-    }.padding({ left: 13, right: 13, top: 7, bottom: 7 }).width('100%').height(56).borderRadius(15)
+    }.padding({ left: 13, right: 13 }).width('100%').height(44).borderRadius(15)
       .backgroundColor(this.choice.model === m.model ? $r('app.color.tint') : $r('app.color.panel'))
       .border({ width: 0.8, color: this.choice.model === m.model ? $r('app.color.blue') : $r('app.color.line') })
       .onClick(() => this.choose(m))
@@ -643,7 +633,34 @@ export struct ModelPicker {
       .border({ width: 0.7, color: $r('app.color.line') })
   }
 
-  /** 选择器只展示服务端返回的模型与推理等级。 */
+  /** 单行横滑，首次打开时让已选的高推理档位也在可视区内。 */
+  @Builder
+  private effortBar() {
+    List({ space: 2, initialIndex: (this.model?.efforts.indexOf(this.choice.effort) ?? -1) + 1 }) {
+      ForEach([''].concat(this.model?.efforts ?? []), (effort: string) => {
+        ListItem() {
+          this.segment(effortLabel(effort), () => this.choice.effort === effort, () => this.change('effort', effort))
+        }
+      }, (effort: string) => 'effort-' + effort)
+    }.listDirection(Axis.Horizontal).alignListItem(ListItemAlign.Center).scrollBar(BarState.Off)
+      .width('100%').height(40).padding(3).backgroundColor($r('app.color.seg')).borderRadius(20)
+  }
+
+  /** 未单独指定速度时展示主机当前档位，选中后按原始标识提交。 */
+  @Builder
+  private speedBar() {
+    Scroll() {
+      Row({ space: 2 }) {
+        ForEach(this.model?.speed?.options ?? [], (item: SpeedTier) => {
+          this.segment(speedLabel(item), () => (this.choice.speed ?? this.model?.speed?.current) === item.id,
+            () => this.change('speed', item.id))
+        }, (item: SpeedTier) => item.id + '|' + item.label)
+      }.padding(3)
+    }.scrollable(ScrollDirection.Horizontal).align(Alignment.Start).scrollBar(BarState.Off)
+      .width('100%').height(40).backgroundColor($r('app.color.seg')).borderRadius(20)
+  }
+
+  /** 选择器只展示当前服务商实际提供的模型与档位。 */
   @Builder
   private controls() {
     Column({ space: 9 }) {
@@ -652,8 +669,8 @@ export struct ModelPicker {
         List({ space: 6, initialIndex: Math.max(0, this.models.findIndex(m => m.model === this.choice.model)) }) {
           ForEach(this.models, (m: ModelChoice) => {
             ListItem() { this.modelRow(m) }
-          }, (m: ModelChoice) => m.provider + '/' + m.model + '|' + m.efforts.join(','))
-        }.width('100%').height(Math.min(this.visibleModels, this.models.length) * 62 - 6).scrollBar(BarState.Auto)
+          }, (m: ModelChoice) => m.provider + '/' + m.model)
+        }.width('100%').height(Math.min(this.visibleModels, this.models.length) * 50 - 6).scrollBar(BarState.Auto)
           .nestedScroll({ scrollForward: NestedScrollMode.SELF_FIRST, scrollBackward: NestedScrollMode.SELF_FIRST })
       }
       if (!this.model && this.choice.model) {
@@ -661,11 +678,11 @@ export struct ModelPicker {
       }
       if (this.model?.efforts?.length) {
         this.section('推理等级', () => '')
-        Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(2), cross: LengthMetrics.vp(3) } }) {
-          ForEach([''].concat(this.model?.efforts ?? []), (effort: string) => {
-            this.segment(effortLabel(effort), () => this.choice.effort === effort, () => this.change('effort', effort))
-          }, (effort: string) => 'effort-' + effort)
-        }.width('100%').padding(3).backgroundColor($r('app.color.seg')).borderRadius(19)
+        this.effortBar()
+      }
+      if (this.model?.speed?.options.length) {
+        this.section('速度', () => '')
+        this.speedBar()
       }
       this.section('权限模式', () => '切换实例时保留当前权限')
       GridRow({ columns: this.fourModes ? 4 : 2, gutter: 7 }) {

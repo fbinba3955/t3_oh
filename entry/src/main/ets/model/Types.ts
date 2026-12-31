@@ -7,6 +7,18 @@ export interface AgentMark {
   iconUrl?: string
 }
 
+/** 显示名称可以本地化，提交时使用服务商提供的档位标识。 */
+export interface SpeedTier {
+  id: string
+  label: string
+}
+export interface ModelSpeed {
+  options: SpeedTier[]
+  current: string
+  // 部分实例仅提供布尔型 fastMode，不能向它提交 serviceTier。
+  toggle: boolean
+}
+
 // 同一主机上的模型按服务商实例区分，不能按显示名称合并。
 export interface ModelChoice {
   agent?: AgentMark
@@ -14,11 +26,14 @@ export interface ModelChoice {
   label: string
   model: string
   efforts: string[]
+  speed?: ModelSpeed
 }
 export interface Selection {
   provider: string
   model: string
   effort: string
+  // 未明确选择时沿用主机设置，兼容旧会话和本地默认配置。
+  speed?: string
   mode: string
   plan: boolean
 }

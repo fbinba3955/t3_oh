@@ -189,6 +189,7 @@ export class ConversationCache {
       activityTime: row.activityTime, parentId: row.parentId, forked: !!row.forked,
       selection: {
         provider: row.selection?.provider ?? '', model: row.selection?.model ?? '', effort: row.selection?.effort ?? '',
+        speed: row.selection?.speed,
         mode: row.selection?.mode ?? 'approval-required', plan: row.selection?.plan === true
       }
     }

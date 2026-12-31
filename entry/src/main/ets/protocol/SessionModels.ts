@@ -1,4 +1,4 @@
-import type { AgentMark, ModelChoice, Selection, Thread } from '../model/Types'
+import type { AgentMark, ModelChoice, ModelSpeed, Selection, SpeedTier, Thread } from '../model/Types'
 
 /** 时间戳来自 HTTP 或 RPC，同一项目的顺序只跟随用户发言，不随生成中的回答抖动。 */
 function messageTime(thread: any): number {
@@ -17,11 +17,45 @@ function statusOf(thread: any): string {
   return thread.status === 'failed' ? 'failed' : 'idle'
 }
 
-/** 保留当前会话中未在手机上编辑的参数，例如服务商的速度和上下文选项。 */
+/** 保留当前会话中未在手机上编辑的参数，例如服务商的上下文选项。 */
 function optionsOf(selection: any): any[] {
   const options = selection?.options ?? []
   if (Array.isArray(options)) return options
   return Object.keys(options).map(id => ({ id, value: options[id] }))
+}
+
+/** 速度优先使用主机公开的完整档位，只有快速开关的实例按布尔值读写。 */
+function modelSpeed(descriptors: any[]): ModelSpeed | undefined {
+  const tier = descriptors.find(d => d.id === 'serviceTier' && d.type === 'select' && d.options?.length)
+  if (tier) {
+    const options: SpeedTier[] = tier.options.map((item: any) => ({ id: item.id, label: item.label || item.id }))
+    const current = tier.options.find((item: any) => item.id === tier.currentValue) ??
+      tier.options.find((item: any) => item.isDefault) ?? tier.options.find((item: any) => item.id === 'default')
+    return { options, current: current?.id ?? '', toggle: false }
+  }
+  const toggle = descriptors.find(d => d.id === 'fastMode' && d.type === 'boolean')
+  if (toggle) {
+    return { options: [{ id: 'default', label: 'Standard' }, { id: 'fast', label: 'Fast' }],
+      current: toggle.currentValue === true ? 'fast' : 'default', toggle: true }
+  }
+  return undefined
+}
+
+/** Codex 新旧主机对快速档分别使用 priority 和 fast，优先匹配实例实际声明的标识。 */
+function speedId(speed: ModelSpeed, value: string): string {
+  if (speed.options.some(item => item.id === value)) return value
+  if (value === 'fast' || value === 'priority') {
+    return speed.options.find(item => item.id === 'fast' || item.id === 'priority' || item.label === 'Fast')?.id ?? value
+  }
+  return value
+}
+
+/** 未指定档位的会话保留继承状态，避免把当前主机默认值固定到会话。 */
+function selectedSpeed(options: any[], speed?: ModelSpeed): string | undefined {
+  const tier = options.find(item => item.id === 'serviceTier')?.value
+  const fast = options.find(item => item.id === 'fastMode')?.value
+  const value = typeof tier === 'string' ? tier : typeof fast === 'boolean' ? (fast ? 'fast' : 'default') : undefined
+  return value && speed ? speedId(speed, value) : value
 }
 
 /** 同一驱动有多个实例时，用主机配置的短标签或名称首字区分。仅允许官方 ACP 图标源。 */
@@ -52,6 +86,7 @@ export class SessionModels {
   // 普通订阅只替换有变更的行。引用没变化的会话沿用显示数据，避免重算其他会话的模型及权限。
   private cached = new WeakMap<object, Thread>()
   private descriptors = new Map<string, any>()
+  private speeds = new Map<string, ModelSpeed>()
   private providers = new Map<string, any>()
   // 每次服务商配置更新只计算一次，同一实例的会话和模型共用图标描述。
   private marks = new Map<string, AgentMark>()
@@ -60,6 +95,7 @@ export class SessionModels {
   update(config: any): void {
     this.cached = new WeakMap()
     this.descriptors.clear()
+    this.speeds.clear()
     this.providers.clear()
     this.marks.clear()
     this.choices = []
@@ -74,9 +110,12 @@ export class SessionModels {
         const descriptors = model.capabilities?.optionDescriptors ?? []
         const descriptor = descriptors.find((d: any) => d.type === 'select' &&
           (d.role === 'reasoning' || ['reasoningEffort', 'effort', 'thinkingLevel'].includes(d.id)))
-        if (descriptor) this.descriptors.set(id + '\n' + model.slug, descriptor)
+        const key = id + '\n' + model.slug
+        const speed = modelSpeed(descriptors)
+        if (descriptor) this.descriptors.set(key, descriptor)
+        if (speed) this.speeds.set(key, speed)
         this.choices.push({
-          provider: id, label: provider.displayName || id, model: model.slug, agent,
+          provider: id, label: provider.displayName || id, model: model.slug, agent, speed,
           efforts: descriptor ? descriptor.options.map((entry: any) => entry.id) : []
         })
       }
@@ -99,8 +138,10 @@ export class SessionModels {
     if (previous) return previous
     const selection = row.modelSelection ?? {}
     const provider = selection.instanceId ?? row.providerInstanceId
-    const descriptor = this.descriptors.get(provider + '\n' + selection.model)
-    const effort = optionsOf(selection).find(entry => descriptor ? entry.id === descriptor.id :
+    const key = provider + '\n' + selection.model
+    const descriptor = this.descriptors.get(key)
+    const options = optionsOf(selection)
+    const effort = options.find(entry => descriptor ? entry.id === descriptor.id :
       ['reasoningEffort', 'effort', 'thinkingLevel'].includes(entry.id))
     const result: Thread = {
       id: row.id, project: row.projectId, title: row.title || '新会话', time: messageTime(row),
@@ -119,6 +160,7 @@ export class SessionModels {
       activityTime: typeof row.updatedAt === 'number' ? row.updatedAt : Date.parse(row.updatedAt) || 0,
       selection: {
         provider, model: selection.model ?? '', effort: effort?.value ?? '',
+        speed: selectedSpeed(options, this.speeds.get(key)),
         mode: row.runtimeMode ?? 'approval-required', plan: row.interactionMode === 'plan'
       }
     }
@@ -137,8 +179,22 @@ export class SessionModels {
     if (instance?.supportedRuntimeModes?.length && !instance.supportedRuntimeModes.includes(choice.mode)) {
       throw new Error('该服务商不支持所选权限模式')
     }
-    const descriptor = this.descriptors.get(choice.provider + '\n' + choice.model)
-    const options = same ? optionsOf(previous).filter(entry => entry.id !== descriptor?.id) : []
+    const key = choice.provider + '\n' + choice.model
+    const descriptor = this.descriptors.get(key)
+    const speed = this.speeds.get(key)
+    let options = same ? optionsOf(previous).filter(entry => entry.id !== descriptor?.id) : []
+    // 切回原模型时未指定速度代表恢复主机默认值，不能继续透传之前的快速档。
+    const previousSpeed = selectedSpeed(options, speed)
+    if (choice.speed !== previousSpeed && (speed || choice.speed)) {
+      options = options.filter(entry => entry.id !== 'serviceTier' && entry.id !== 'fastMode')
+      if (choice.speed) {
+        const id = speed ? speedId(speed, choice.speed) : choice.speed
+        if (!speed || !speed.options.some(item => item.id === id)) {
+          throw new Error('该模型不支持所选速度，请重新选择')
+        }
+        options.push(speed.toggle ? { id: 'fastMode', value: id === 'fast' } : { id: 'serviceTier', value: id })
+      }
+    }
     if (choice.effort && descriptor) {
       if (!descriptor.options.some((entry: any) => entry.id === choice.effort)) {
         throw new Error('该模型不支持所选推理等级')

@@ -31,7 +31,7 @@ Open **连接电脑主机** to see the active route, connection status, reported
 | --- | --- |
 | Hosts and threads | Switch computers, add project directories, search and filter threads, group by project and archive in bulk. |
 | Conversation | Stream replies, browse paged history, resume reading, keep drafts, attach photos and files, reference project files with `@`, and copy messages or code. |
-| Agent controls | Choose a provider, model, reasoning effort and permissions. Review plans, answer questions, enter secrets in a masked form and approve commands. Steer a run, queue follow-ups or stop it. Use `/goal` and `/compact` when supported. |
+| Agent controls | Choose a provider, model, reasoning effort, speed and permissions. Review plans, answer questions, enter secrets in a masked form and approve commands. Steer a run, queue follow-ups or stop it. Use `/goal` and `/compact` when supported. |
 | Work review | Inspect tool output, command logs, file changes and subagents. Browse, search and download files, check Git status, compare one turn, the whole thread or the working tree, and send line-specific feedback to the agent. |
 | Previews | View images, video, PDF and HTML. Interact with development sites through the browser running on the host. |
 | Usage | Check remaining limits and reset times by account. View tokens and estimated costs by model for today, the last 7 days or the last 30 days. Missing sources and unpriced activity are flagged. |
@@ -46,14 +46,21 @@ Threads, Usage, Settings, Host Tasks and **连接电脑主机** (Connect to a co
 - **Project filter** — Tap **全部项目** below the search box. Find a project by name or path, or choose **无项目** for threads without a project. Counts reflect the current thread search and status filter. Tap × beside the project to clear only that filter.
 - **Project groups** — With Latest off and threads grouped by project, long-press or right-click **全部项目** to expand or collapse all groups, including pinned threads and threads without a project.
 - **Pinned threads** — Tap **置顶** beside the project selector to see only pinned threads. Tap again to clear the filter. The count follows your project and search. Latest keeps running threads first and hides settled threads in this group too.
-- **Scrolling** — Swipe up in a long thread list to hide the search box, project filter and floating bottom bar. Swipe down to bring them back. The footer shows the matching count when filtered, totals for threads and projects on this host, and the number of distinct environments.
+- **Scrolling** — Swipe up in a long thread list to hide the search box, project filter and floating bottom bar. Swipe down to bring them back. At 600–839 vp, the thread list leaves space above the bottom bar so it stays clear of the last row. The footer shows the matching count when filtered, totals for threads and projects on this host, and the number of distinct environments.
 - **Bell** — Off by default. Tap the bell next to the new thread button for a single list with running threads first. Within each group, the newest **user message** comes first. Streaming replies do not reorder threads. Turn it off to restore your pinned section and project grouping. The device remembers the preference independently of notifications.
 - **Subtasks** — Open subtasks from the top of their parent conversation. The parent shows the running count. Pending approvals and questions still open the relevant subtask directly. Forks remain separate threads.
 - **Pending requests** — Tap the strip above the search field to jump to a pending request. Use its menu to choose among multiple requests. Batch actions are in the filter menu.
 - **Conversation** — Goals, subtasks and file changes share a horizontal row. Expand a goal to edit or clear it. Review the command before sending. When space is tight, the composer keeps attachments and a More button on the left. The menu contains file references when available, quick commands and Plan mode.
 - **Commands and tools** — Consecutive tool calls and commands collapse into a group showing the latest entry. Tap **+N** to expand it. Messages, questions and approvals stay separate.
-- **Thread settings** — Reopening a thread restores the agent, model, reasoning effort and permissions from the host. Local choices that have yet to sync survive an app restart.
 - **Workspace** — At 600 vp and above, you can collapse the thread list to give the conversation more room. Open it from the toolbar or a file link. At 600–839 vp, tap a diff line to append a reference to your draft and close the drawer. The app does not send the draft. Wider windows can show the workspace alongside the conversation.
+
+### Model and execution controls
+
+Tap the model in the conversation header to open **模型与执行控制**. Choose a provider instance, then select a model by name.
+
+- **Remaining quota** — Each instance shows the percentage left in its first reported quota window. Green means above 50%, orange means 20–50% and red means below 20%. If the host has no data, the percentage is hidden. Open Usage for all windows and reset times.
+- **Reasoning and speed** — Swipe horizontally through the reasoning levels. Speed is a separate setting. Depending on the model and provider, the host may offer Standard (标准), Fast (快速) or Ultrafast (极速). If the host offers no speed control, the row stays hidden. Switching models or instances resets both settings to the new model’s defaults.
+- **Scope and sync** — Apply changes to the current thread or save them as defaults for new threads on this host. Confirmed thread settings survive an app restart. The next message sends them to the host. Reopening the thread restores the host’s settings and keeps any pending local changes.
 
 ### Thread actions
 
@@ -99,6 +106,7 @@ On a physical device, HarmonyOS presents the [T3oh privacy policy](https://agree
 The main flow has been tested for 78 of the 83 features on the original checklist. Checks covered emulators, a physical tablet and a foldable phone. On the foldable, checks included system consent, opening the hosted policy, reconnecting over Tailscale and syncing with the screen off.
 
 - **Threads** — A foldable phone showed the transition from both disk and memory previews to live messages. Emulator checks covered both swipe directions, copying the thread ID and opening the long-press menu. Pinning, settling and undoing these actions by swipe still need device verification.
+- **Model picker** — The updated build installed and launched on a foldable phone. Speed changes, synchronization with the host and thread list spacing at 600–839 vp still need device verification.
 - **Headers** — On a foldable phone in dark mode, scrolling and returning to the top worked in Threads, Usage, Settings and the connection screen. Switching between Quotas, Token and Cost also worked. The Host Tasks list fit on one screen, so only its transparent header was verified.
 - **Next prompt suggestions** — The setting persisted across emulator restarts. The editing gestures were verified with sample suggestions. Delivery from a live host still needs verification.
 - **Partially tested** — Switching from the relay to Tailscale worked on a physical phone. Wi-Fi to cellular handoff, long screen-off sessions and consent after a policy update still need verification. Single-choice and free-text answers worked. Multiple selection needs a provider that sends a real `multiSelect` question.

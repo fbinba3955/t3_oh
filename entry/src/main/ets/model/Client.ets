@@ -28,17 +28,18 @@ export function defaults(): Selection {
 
 /** 避免弹窗尚未确认时修改正在使用的设置。 */
 export function copyChoice(value: Selection): Selection {
-  return { provider: value.provider, model: value.model, mode: value.mode, effort: value.effort, plan: value.plan }
+  return { provider: value.provider, model: value.model, mode: value.mode, effort: value.effort,
+    speed: value.speed, plan: value.plan }
 }
 
-/** 推理档位依赖实例和模型，三者必须一起恢复。 */
+/** 只有实例和模型都一致时，才可以独立合并推理等级与速度。 */
 function sameModel(a: Selection, b: Selection): boolean {
-  return a.provider === b.provider && a.model === b.model && a.effort === b.effort
+  return a.provider === b.provider && a.model === b.model
 }
 
 /** 协议、缓存与弹窗创建对象的字段顺序不同，不能用 JSON 字符串比较。 */
 function sameChoice(a: Selection, b: Selection): boolean {
-  return sameModel(a, b) && a.mode === b.mode && a.plan === b.plan
+  return sameModel(a, b) && a.effort === b.effort && a.speed === b.speed && a.mode === b.mode && a.plan === b.plan
 }
 
 /** 同时记录确认时的电脑配置，只保留用户实际修改且电脑尚未更新的选项。 */
@@ -1037,9 +1038,16 @@ export class Client {
     const next = copyChoice(remote)
     if (edit) {
       if (sameModel(edit.base, remote)) {
-        next.provider = edit.choice.provider
-        next.model = edit.choice.model
-        next.effort = edit.choice.effort
+        if (sameModel(edit.base, edit.choice)) {
+          if (edit.base.effort === remote.effort) next.effort = edit.choice.effort
+          if (edit.base.speed === remote.speed) next.speed = edit.choice.speed
+        } else if (edit.base.effort === remote.effort && edit.base.speed === remote.speed) {
+          // 本地换过模型时整组恢复，不能将旧实例的档位套在新模型上。
+          next.provider = edit.choice.provider
+          next.model = edit.choice.model
+          next.effort = edit.choice.effort
+          next.speed = edit.choice.speed
+        }
       }
       if (edit.base.mode === remote.mode) next.mode = edit.choice.mode
       if (edit.base.plan === remote.plan) next.plan = edit.choice.plan
