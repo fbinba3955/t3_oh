@@ -53,8 +53,9 @@ Threads, Usage, Settings, Host Tasks and **连接电脑主机** (Connect to a co
 - **Navigation bar** — Threads, Usage and Settings appear by default. In **设置 → 底栏显示**, toggle Usage and Tasks independently. Threads and Settings stay visible. Settings also provides links to both optional pages. At 840 vp and above, a 54 vp navigation rail follows those preferences. Usage, Tasks and Settings use the full area beside it.
 - **Project filter** — Tap **全部项目** below the search box. Find a project by name or path, or choose **无项目** for threads without a project. Counts reflect the current thread search and status filter. Tap × beside the project to clear only that filter.
 - **Project groups** — With Latest off and threads grouped by project, long-press or right-click **全部项目** to expand or collapse all groups, including pinned threads and threads without a project.
+- **Project icons** — Project groups, Latest, the project filter and the new thread picker show the emoji, monogram or Lucide icon set on the computer. If you haven't set one, the app asks the project's host for its favicon. A colored abbreviation appears while the image loads or if none is available. Each host has its own thumbnail cache.
 - **Pinned threads** — Tap **置顶** beside the project selector to see only pinned threads. Tap again to clear the filter. The count follows your project and search. Latest keeps running threads first and hides settled threads in this group too.
-- **Scrolling** — Swipe up in a long thread list to hide the search box, project filter and floating bottom bar. Swipe down to bring them back. At 600–839 vp, the thread list leaves space above the bottom bar so it stays clear of the last row. The footer shows thread, project and environment counts. In multi-host mode, totals cover the selected computers. Filtering also shows the number of matches.
+- **Scrolling** — Swipe up in a long thread list to hide the search box, project filter and floating bottom bar. Swipe down to bring them back. At 600–839 vp, the list scrolls behind the floating bar to the bottom of the screen. Extra space at the end lets you scroll the last thread and footer above the bar. The footer shows thread, project and environment counts across the selected computers, plus the number of matches when filtering.
 - **Bell** — Off by default. Tap the bell next to the new thread button for a single list with running threads first. Within each group, the newest **user message** comes first. Streaming replies do not reorder threads. Turn it off to restore your pinned section and project grouping. The device remembers the preference independently of notifications.
 - **Subtasks** — Open subtasks from the top of their parent conversation. The parent shows the running count. Pending approvals and questions still open the relevant subtask directly. Forks remain separate threads.
 - **Pending requests** — Tap the strip above the search field to jump to a pending request. Use its menu to choose among multiple requests. Batch actions are in the filter menu.
@@ -71,6 +72,8 @@ Tap the model in the conversation header to open **模型与执行控制**. Choo
 - **Scope and sync** — Apply changes to the current thread or save them as defaults for new threads on this host. Confirmed thread settings survive an app restart. The next message sends them to the host. Reopening the thread restores the host’s settings and keeps any pending local changes.
 
 ### Thread actions
+
+Look beside the timestamp at the top right for the current status. Blue means running, light blue means a question needs an answer, orange means approval or another action is needed, and red means the run failed. Other states leave the space clear. Batch selection hides the dots and shows checkboxes on the left.
 
 The lower right of each row shows the instance badge (if available), agent icon and model name, in that order. Swipe to reveal buttons, then tap one to act. Swipe actions are disabled in batch selection and the archive.
 
@@ -115,7 +118,8 @@ The main flow has been tested for 78 of the 83 features on the original checklis
 
 - **Threads** — A foldable phone showed the transition from both disk and memory previews to live messages. Emulator checks covered both swipe directions, copying the thread ID and opening the long-press menu. Pinning, settling and undoing these actions by swipe still need device verification.
 - **Multi-host mode** — The signed debug build installed on a foldable phone and opened the thread list. Simultaneous connections, sending to the correct host and reconnecting individual hosts still need end-to-end verification.
-- **Model picker** — Speed changes, synchronization with the host and thread list spacing at 600–839 vp still need device verification.
+- **Thread list layout** — The signed debug build installed on a foldable phone. Project icons, status dots and scrolling behind the floating bar at 600–839 vp still need visual checks on the device.
+- **Model picker** — Speed changes and synchronization with the host still need device verification.
 - **Headers** — On a foldable phone in dark mode, scrolling and returning to the top worked in Threads, Usage, Settings and the connection screen. Switching between Quotas, Token and Cost also worked. The Host Tasks list fit on one screen, so only its transparent header was verified.
 - **Next prompt suggestions** — The setting persisted across emulator restarts. The editing gestures were verified with sample suggestions. Delivery from a live host still needs verification.
 - **Partially tested** — Switching from the relay to Tailscale worked on a physical phone. Wi-Fi to cellular handoff, long screen-off sessions and consent after a policy update still need verification. Single-choice and free-text answers worked. Multiple selection needs a provider that sends a real `multiSelect` question.
@@ -134,3 +138,5 @@ Open the project root in DevEco Studio with the HarmonyOS API 26 SDK. The [entry
 The port targets [T3 Code v0.1.18](https://github.com/pingdotgg/t3code/tree/v0.1.18). [apps/mobile](https://github.com/pingdotgg/t3code/tree/v0.1.18/apps/mobile) informed the mobile features. [packages/contracts](https://github.com/pingdotgg/t3code/tree/v0.1.18/packages/contracts) and [packages/client-runtime](https://github.com/pingdotgg/t3code/tree/v0.1.18/packages/client-runtime) informed the [native protocol implementation](./entry/src/main/ets/protocol/). It uses the original T3 orchestration protocol v2 over HTTP and WebSocket (Effect RPC). No changes to the T3 host are required.
 
 Agent icons come from [the upstream model picker](https://github.com/pingdotgg/t3code/tree/v0.1.18/apps/mobile-nitro/src/features/modelPicker/icons). This project retains the [upstream MIT license](https://github.com/pingdotgg/t3code/blob/v0.1.18/LICENSE). See [LICENSE](./LICENSE) for the full text and copyright notice.
+
+Custom project icons use bundled vector paths from `lucide-react` 0.564.0. See the [Lucide and Feather license notices](./entry/src/main/resources/rawfile/lucide-LICENSE.txt).

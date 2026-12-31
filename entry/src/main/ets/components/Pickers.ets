@@ -1,3 +1,4 @@
+import { ProjectIcon } from './ProjectIcon'
 import { HostBadge } from './HostBadge'
 import { Client, copyChoice, defaults, modeLabel } from '../model/Client'
 import { ModelChoice, Project, Selection, SpeedTier } from '../model/Types'
@@ -174,13 +175,6 @@ class ProjectCount {
   active: number = 0
 }
 
-/** 电脑上的项目使用名称缩写，名称以数字结尾的短前缀保留两位。 */
-function projectBadge(name: string): string {
-  const letters = Array.from(name.trim())
-  if (letters.length > 1 && /[0-9]/.test(letters[1])) return letters.slice(0, 2).join('').toUpperCase()
-  return (letters[0] || '·').toUpperCase()
-}
-
 /** 新建会话时选择电脑端已有目录，或者临时提问。 */
 @ComponentV2
 export struct ProjectPicker {
@@ -286,20 +280,17 @@ export struct ProjectPicker {
     }.width('100%')
   }
 
-  /** 窄屏展示项目缩写及路径，宽屏两个项目并排，保留目录末尾用于区分同名项目。 */
+  /** 窄屏展示项目图标及路径，宽屏两个项目并排，保留目录末尾用于区分同名项目。 */
   @Builder
-  private projectRow(id: string, name: string, path: string) {
+  private projectRow(id: string, name: string, path: string, project?: Project) {
     Row({ space: 10 }) {
-      Stack() {
-        if (!id) {
+      if (project) {
+        ProjectIcon({ vm: this.vm, project, iconSize: 36 })
+      } else {
+        Stack() {
           SymbolGlyph($r('sys.symbol.message')).fontSize(20).fontColor([$r('app.color.info')])
-        } else {
-          Text(projectBadge(name)).fontWeight(FontWeight.Bold).fontSize(15)
-            .fontColor(name.charCodeAt(0) % 2 ? $r('app.color.blue') : $r('app.color.violet'))
-        }
-      }.width(36).height(36).borderRadius(12)
-        .backgroundColor(!id ? $r('app.color.infoBg') :
-          name.charCodeAt(0) % 2 ? $r('app.color.tint') : $r('app.color.violetBg'))
+        }.width(36).height(36).borderRadius(12).backgroundColor($r('app.color.infoBg'))
+      }
       Column({ space: 5 }) {
         Row({ space: 6 }) {
           Text(name).fontSize(15).fontWeight(FontWeight.Bold).fontColor($r('app.color.text'))
@@ -366,8 +357,8 @@ export struct ProjectPicker {
     if (this.matches.length) {
       List({ space: 8 }) {
         ForEach(this.matches, (p: Project) => {
-          ListItem() { this.projectRow(p.id, p.name, p.cwd) }
-        }, (p: Project) => p.id + '|' + p.name + '|' + p.cwd)
+          ListItem() { this.projectRow(p.id, p.name, p.cwd, p) }
+        }, (p: Project) => JSON.stringify(p))
       }.lanes(this.vm.ui.width >= 700 && this.matches.length > 1 ? 2 : 1, 9).width('100%').layoutWeight(this.shortPanel ? 0 : 1)
         .height(this.shortPanel ? Math.min(228, Math.ceil(this.matches.length / (this.vm.ui.width >= 700 && this.matches.length > 1 ? 2 : 1)) * 78) : '100%')
         .nestedScroll({ scrollForward: NestedScrollMode.SELF_FIRST, scrollBackward: NestedScrollMode.SELF_FIRST })

@@ -43,8 +43,18 @@ export interface SendIds {
   messageId: string
   commandId: string
 }
+/** 电脑端为项目指定的标记，优先于目录中自动发现的图片。 */
+export type ProjectIconOverride =
+  { kind: 'emoji', emoji: string } |
+  { kind: 'monogram', text: string, color: string } |
+  { kind: 'lucide', name: string, color: string }
+
 export interface Project {
   sourceId?: string
+  // 多主机列表的展示名带主机前缀，自动缩写和配色始终按原名生成。
+  sourceName?: string
+  projectIcon?: ProjectIconOverride
+  faviconPath?: string
   // 临时会话的目录由主机维护，新建页只显示专用入口。
   scratch?: boolean
   id: string

@@ -14,7 +14,8 @@ export interface McpAuthorization {
 
 /** 将主机目录和项目名称保留在同一份映射里，项目标识只在所属主机内有效。 */
 function projectOf(row: any): Project {
-  return { id: row.id, name: row.title, cwd: row.workspaceRoot, scratch: row.isScratch }
+  return { id: row.id, name: row.title, cwd: row.workspaceRoot, scratch: row.isScratch,
+    projectIcon: row.projectIcon ?? undefined, faviconPath: row.faviconPath || undefined }
 }
 
 /** API 每次返回的错误都带有可读的消息，避免把原始请求内容写入诊断页。 */

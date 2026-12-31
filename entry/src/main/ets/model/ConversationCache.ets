@@ -201,10 +201,10 @@ export class ConversationCache {
     return item
   }
 
-  /** 限制超大主机占用，项目只需为列表分组提供名称。 */
+  /** 首屏保留名称与自定义标记，不保存电脑目录、图片路径或签名链接。 */
   private shell(source: Shell): Shell {
     const projects = source.projects.slice(0, 512).map((p: Project): Project => {
-      return { id: p.id, name: excerpt(p.name, 100) || '项目', scratch: !!p.scratch, cwd: '' }
+      return { id: p.id, name: excerpt(p.name, 100) || '项目', scratch: !!p.scratch, cwd: '', projectIcon: p.projectIcon }
     })
     return { projects, threads: source.threads.slice(0, 4096).map((t: Thread) => this.thread(t)), models: [] }
   }

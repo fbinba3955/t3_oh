@@ -380,7 +380,7 @@ struct Index {
   private tabs() {
     GlassPanel({ radius: 32, floating: true, content: (): void => this.tabItems() })
       .width(this.navigationWidth)
-      .margin({ top: 10, bottom: 12 })
+      .margin({ top: 10, bottom: 12 + (this.vm.width >= 600 ? this.bottomInset : 0) })
   }
 
   /** 系统悬浮栏只负责导航，实际页面仍由同一份 vm.tab 决定，避免滑过的页面也开启订阅。 */
@@ -621,13 +621,13 @@ struct Index {
       }
       if (this.vm.width >= 600) {
         Column() {
-          Threads({ vm: this.vm, topInset: this.topInset }) {
+          Threads({ vm: this.vm, topInset: this.topInset, bottomInset: this.vm.width < 840 ? this.bottomInset : 0 }) {
             if (this.vm.width < 840) {
               this.tabs()
             }
           }
         }.width(this.listWidth).height('100%').visibility(this.showList ? Visibility.Visible : Visibility.None)
-          .padding({ bottom: this.bottomInset }).backgroundColor($r('app.color.canvas')).edgeBackground()
+          .padding({ bottom: this.vm.width >= 840 ? this.bottomInset : 0 }).backgroundColor($r('app.color.canvas')).edgeBackground()
         if (this.showList) {
           Divider().vertical(true).color($r('app.color.line')).strokeWidth(0.65).edgeBackground()
         }

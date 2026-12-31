@@ -2,6 +2,7 @@ import { listKey } from '../model/HostList'
 import { Client } from '../model/Client'
 import { Thread, Project } from '../model/Types'
 import { IconBtn, Chip, LoadingRows, AgentIcon, GlassPanel, LuminousTitle, titleBlurMask, titleBlurRadius } from './Shared'
+import { ProjectIcon } from './ProjectIcon'
 import { quickHostMenu } from './Pickers'
 import { routeLabel } from '../protocol/Routes'
 import { copyLocalText } from '../messages/MessageText'
@@ -24,13 +25,14 @@ class RowItem {
   last: boolean = false
   // 平铺列表不展示项目组头，在每条会话内显示所属项目。
   projectName: string = ''
+  project?: Project
   thread?: Thread
 
   /** threadRow 按值接收参数。展示字段变化时只重建对应行，避免菜单引用上一个会话。 */
   key(byActivity: boolean): string {
     const t = this.thread
-    if (!t) return JSON.stringify(['group', this.id, this.title, String(this.count)])
-    return JSON.stringify(['thread', this.id, t.sourceLabel, t.project, this.projectName, t.title, t.status, String(t.archived), String(t.pinned), !!t.settled,
+    if (!t) return JSON.stringify(['group', this.id, this.title, String(this.count), this.project])
+    return JSON.stringify(['thread', this.id, t.sourceLabel, t.project, this.projectName, this.project, t.title, t.status, String(t.archived), String(t.pinned), !!t.settled,
       t.branch, t.worktreePath, t.parentId ?? '', String(t.forked), t.runStatus ?? '', t.requestKind ?? '', String(t.agentCount), String(t.planReady),
       t.goal?.status ?? '', String(this.first), String(this.last), String(byActivity ? t.activityTime ?? t.time : t.time),
       t.agent?.driver, t.agent?.accent, t.agent?.badge, t.agent?.iconUrl, t.selection.provider, t.selection.model, t.selection.effort])
@@ -61,6 +63,8 @@ function elapsed(time: number): string {
 export struct Threads {
   @Param @Require vm: Client
   @Param topInset: number = 0
+  // 中屏左栏把系统底部避让放在滚动内容末尾，悬浮底栏下方仍可绘制会话。
+  @Param bottomInset: number = 0
   // 复用首页的导航，收起时把上下两处空间都交给会话列表。
   @BuilderParam navigation: () => void
   // 手机的导航由外层承载，仅同步显隐状态，不逐帧刷新页面。
@@ -204,7 +208,7 @@ export struct Threads {
   @Computed
   get totalLabel(): string {
     if (this.vm.multiMode) {
-      return '共 ' + this.listThreads.length + ' 个会话 · ' + this.projectNames.size + ' 个项目 · ' +
+      return '共 ' + this.listThreads.length + ' 个会话 · ' + this.projectsById.size + ' 个项目 · ' +
         this.vm.members.length + ' 个环境'
     }
     const environments = new Set<string>()
@@ -212,7 +216,7 @@ export struct Threads {
       if (host.id) environments.add(host.id)
     }
     if (this.vm.current?.id) environments.add(this.vm.current.id)
-    const projects = this.projectNames.size
+    const projects = this.projectsById.size
     const threads = this.listThreads.length
     return '共 ' + threads + ' 个会话 · ' + projects + ' 个项目 · ' + environments.size + ' 个环境'
   }
@@ -256,12 +260,12 @@ export struct Threads {
 
   /** 主机临时目录与没有关联目录的会话统一归入“无项目”。 */
   @Computed
-  get projectNames(): Map<string, string> {
-    const names = new Map<string, string>()
+  get projectsById(): Map<string, Project> {
+    const projects = new Map<string, Project>()
     for (const project of this.vm.listShell.projects) {
-      if (!project.scratch) names.set(project.id, project.name)
+      if (!project.scratch) projects.set(project.id, project)
     }
-    return names
+    return projects
   }
 
   /** 最新隐藏已搞定会话，显式筛选「已搞定」时仍可查看和撤销。列表与项目计数共用候选集。 */
@@ -270,9 +274,9 @@ export struct Threads {
     const needle = this.query.toLowerCase().trim()
     const hideSettled = this.latest && this.filter !== 3
     if (!needle && !hideSettled) return this.listThreads
-    const projects = this.projectNames
+    const projects = this.projectsById
     return this.listThreads.filter(t => (!hideSettled || !t.settled) &&
-      (!needle || ((t.sourceLabel ?? '') + ' ' + t.title + ' ' + (projects.get(t.project) ?? '无项目')).toLowerCase().includes(needle)))
+      (!needle || ((t.sourceLabel ?? '') + ' ' + t.title + ' ' + (projects.get(t.project)?.name ?? '无项目')).toLowerCase().includes(needle)))
   }
 
   /** 多机列表只用实时状态做运行和待办筛选，离线预览仍可以按时间浏览。 */
@@ -299,7 +303,7 @@ export struct Threads {
   @Computed
   get stateCounts(): number[] {
     const counts = new Array<number>(THREAD_FILTERS.length).fill(0)
-    const projects = this.projectNames
+    const projects = this.projectsById
     const project = this.projectFilter
     const latest = this.latest
     for (const t of this.searchResults) {
@@ -317,7 +321,7 @@ export struct Threads {
   /** 先按原始归属筛选再拆分置顶区，最新视图与分组视图显示同一批会话。 */
   @Computed
   get rows(): RowItem[] {
-    const projects = this.projectNames
+    const projects = this.projectsById
     const activity = this.useActivityTime
     const id = this.projectFilter
     const list = id === undefined ? this.matchingThreads.slice() :
@@ -337,7 +341,8 @@ export struct Threads {
         const item = new RowItem()
         item.id = t.id
         item.thread = t
-        item.projectName = projects.get(t.project) || '无项目'
+        item.project = projects.get(t.project)
+        item.projectName = item.project?.name || '无项目'
         item.first = index === 0
         item.last = index === list.length - 1
         return item
@@ -372,7 +377,8 @@ export struct Threads {
         const items = groups.get(key) ?? []
         const header = new RowItem()
         header.id = 'group-' + key
-        header.title = key === 'pinned' ? '已置顶' : key === 'all' ? '全部会话' : projects.get(key) ?? '无项目'
+        if (key !== 'pinned' && key !== 'all') header.project = projects.get(key)
+        header.title = key === 'pinned' ? '已置顶' : key === 'all' ? '全部会话' : header.project?.name ?? '无项目'
         if (host && header.title.startsWith(label + ' · ')) header.title = header.title.slice(label.length + 3)
         if (key !== 'all' && key !== 'pinned' && items[0].branch && items.every(t => t.branch === items[0].branch)) {
           header.title += ' · ' + items[0].branch
@@ -557,7 +563,7 @@ export struct Threads {
   /** 项目被移除、会话搞定或取消置顶时，不批量操作已隐藏的条目。 */
   @Monitor('vm.listShell', 'latest')
   private checkSelection(): void {
-    if (this.projectFilter && !this.projectNames.has(this.projectFilter)) {
+    if (this.projectFilter && !this.projectsById.has(this.projectFilter)) {
       this.projectFilter = undefined
       this.selected = []
     }
@@ -580,7 +586,7 @@ export struct Threads {
   @Computed
   get projectCounts(): Map<string, number> {
     const counts = new Map<string, number>()
-    const projects = this.projectNames
+    const projects = this.projectsById
     for (const thread of this.matchingThreads) {
       const id = projects.has(thread.project) ? thread.project : ''
       counts.set(id, (counts.get(id) ?? 0) + 1)
@@ -616,7 +622,7 @@ export struct Threads {
   @Computed
   get projectLabel(): string {
     if (this.projectFilter === undefined) return '全部项目'
-    return this.projectNames.get(this.projectFilter) ?? '无项目'
+    return this.projectsById.get(this.projectFilter)?.name ?? '无项目'
   }
 
   /** 切换项目时展开相关分组，防止折叠的置顶区遮住匹配结果。 */
@@ -636,10 +642,14 @@ export struct Threads {
 
   /** 路径同时展示两端，选中状态只改变细描边。 */
   @Builder
-  private projectOption(id: string | undefined, name: string, path: string) {
+  private projectOption(id: string | undefined, name: string, path: string, project?: Project) {
     Row({ space: 11 }) {
-      SymbolGlyph(id === '' ? $r('sys.symbol.message') : $r('sys.symbol.folder'))
-        .fontSize(18).fontColor([$r('app.color.muted')])
+      if (project) {
+        ProjectIcon({ vm: this.vm, project, iconSize: 24 })
+      } else {
+        SymbolGlyph(id === '' ? $r('sys.symbol.message') : $r('sys.symbol.folder'))
+          .fontSize(18).fontColor([$r('app.color.muted')])
+      }
       Column({ space: 3 }) {
         Text(name).fontSize(15).fontColor($r('app.color.text')).maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -661,7 +671,7 @@ export struct Threads {
     Column({ space: 12 }) {
       Row({ space: 8 }) {
         Text('筛选项目').fontSize(19).fontWeight(FontWeight.Bold).fontColor($r('app.color.text'))
-        Text(this.projectNames.size + ' 个项目').fontSize(13).fontColor($r('app.color.muted'))
+        Text(this.projectsById.size + ' 个项目').fontSize(13).fontColor($r('app.color.muted'))
         Blank()
         IconBtn({ icon: $r('sys.symbol.xmark'), label: '关闭', diameter: 34, action: () => this.projectSheetOpen = false })
       }.width('100%')
@@ -677,8 +687,8 @@ export struct Threads {
           ListItem() { this.projectOption('', '无项目', '') }
         }
         ForEach(this.projectOptions, (p: Project) => {
-          ListItem() { this.projectOption(p.id, p.name, p.cwd) }
-        }, (p: Project) => JSON.stringify([p.id, p.name, p.cwd]))
+          ListItem() { this.projectOption(p.id, p.name, p.cwd, p) }
+        }, (p: Project) => JSON.stringify(p))
         if (!this.projectOptions.length && !'无项目'.includes(this.projectQuery.trim()) &&
           !'全部项目'.includes(this.projectQuery.trim())) {
           ListItem() {
@@ -739,7 +749,7 @@ export struct Threads {
     const next = this.folded.filter(key => key === 'group-all')
     if (fold) {
       next.push('group-pinned', 'group-')
-      for (const id of this.projectNames.keys()) next.push('group-' + id)
+      for (const id of this.projectsById.keys()) next.push('group-' + id)
       if (this.vm.members.length > 1) {
         for (const p of this.vm.members) next.push('device-' + p.current?.id, 'group-' + listKey(p.current?.id ?? '', ''))
       }
@@ -761,6 +771,9 @@ export struct Threads {
   private projectChip() {
     Row() {
       Row({ space: 5 }) {
+        if (this.projectFilter && this.projectsById.has(this.projectFilter)) {
+          ProjectIcon({ vm: this.vm, project: this.projectsById.get(this.projectFilter)!, iconSize: 16 })
+        }
         Text(this.projectLabel).fontSize(12).fontWeight(FontWeight.Medium).fontColor($r('app.color.blue')).maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: this.vm.width < 600 ? 104 : 88 })
         Text(String(this.projectCount(this.projectFilter))).fontSize(11).fontColor($r('app.color.muted')).maxLines(1)
@@ -1012,7 +1025,7 @@ export struct Threads {
     }.width('100%')
   }
 
-  /** 主机缓存中的活跃状态尚未确认，先按普通静态圆点展示。 */
+  /** 仅显示主机已确认的运行、等待和失败状态点。 */
   private liveStatus(t: Thread): boolean {
     return this.online(t) && !t.archived &&
       (t.status === 'waiting' || t.status === 'running' || t.status === 'failed')
@@ -1066,7 +1079,7 @@ export struct Threads {
 
   /** 底行先给状态和草稿留位，智能体与模型整组靠右，长模型名只在剩余宽度内省略。 */
   @Builder
-  private badges(t: Thread, projectName: string) {
+  private badges(t: Thread, projectName: string, project?: Project) {
     if (t.sourceLabel || this.metadata(t, projectName)) {
       Row({ space: 6 }) {
         if (t.sourceLabel) {
@@ -1075,6 +1088,9 @@ export struct Threads {
             .fontColor(this.online(t) ? $r('app.color.muted') : $r('app.color.orange'))
             .backgroundColor($r('app.color.tile')).padding({ left: 6, right: 6 }).height(18).borderRadius(9)
             .constraintSize({ maxWidth: '60%' }).textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        if (project) {
+          ProjectIcon({ vm: this.vm, project, iconSize: 14 })
         }
         Text(this.metadata(t, projectName)).fontSize(11).fontColor($r('app.color.hint'))
           .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -1099,25 +1115,27 @@ export struct Threads {
     }.width('100%').constraintSize({ minHeight: 19 })
   }
 
-  /** 每行保留状态点、单行标题与右上角时间，批量选择时换回复选框。 */
+  /** 状态点随时间在右上角居中对齐，仅批量选择时在左侧为勾选框留位。 */
   @Builder
   private threadRow(t: Thread, row: RowItem) {
     Row({ space: 8 }) {
       if (this.batch) {
         SymbolGlyph(this.selected.includes(t.id) ? $r('sys.symbol.checkmark_circle_fill') : $r('sys.symbol.circle'))
           .fontSize(20).fontColor([this.selected.includes(t.id) ? $r('app.color.blue') : $r('app.color.hint')])
-      } else {
-        Row().width(7).height(7).borderRadius(4).margin({ top: 6 }).backgroundColor(this.statusColor(t))
-          .opacity(this.liveStatus(t) ? 1 : 0.62)
-          .shadow({ radius: this.liveStatus(t) ? 5 : 0, color: this.liveStatus(t) ? this.statusColor(t) : Color.Transparent })
       }
       Column({ space: 4 }) {
         Row({ space: 6 }) {
           Text(t.title).fontSize(this.vm.width < 600 ? 15 : 14).fontWeight(FontWeight.Medium).layoutWeight(1)
             .fontColor($r('app.color.text')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          Text(elapsed(this.useActivityTime ? (t.activityTime ?? t.time) : t.time)).fontSize(11).fontColor($r('app.color.hint'))
+          Row({ space: 5 }) {
+            if (!this.batch && this.liveStatus(t)) {
+              Row().width(7).height(7).borderRadius(4).backgroundColor(this.statusColor(t))
+                .shadow({ radius: 5, color: this.statusColor(t) })
+            }
+            Text(elapsed(this.useActivityTime ? (t.activityTime ?? t.time) : t.time)).fontSize(11).fontColor($r('app.color.hint'))
+          }.alignItems(VerticalAlign.Center)
         }.width('100%').alignItems(VerticalAlign.Top)
-        this.badges(t, row.projectName)
+        this.badges(t, row.projectName, row.project)
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
     }.width('100%').padding({ top: 9, bottom: 9, left: 11, right: 11 }).alignItems(VerticalAlign.Top)
       .backgroundColor(t.id === this.selectedThreadId || this.selected.includes(t.id) ?
@@ -1219,8 +1237,13 @@ export struct Threads {
                 this.threadRow(row.item.thread!, row.item)
               } else {
                 Row({ space: 5 }) {
-                  SymbolGlyph(row.item.id.startsWith('device-') ? $r('sys.symbol.desktop') : row.item.id === 'group-pinned' ? $r('sys.symbol.pin_fill') : $r('sys.symbol.folder'))
-                    .fontSize(15).fontColor([row.item.id === 'group-pinned' ? $r('app.color.blue') : $r('app.color.muted')])
+                  if (row.item.project) {
+                    ProjectIcon({ vm: this.vm, project: row.item.project!, iconSize: 18 })
+                  } else {
+                    SymbolGlyph(row.item.id.startsWith('device-') ? $r('sys.symbol.desktop') : row.item.id === 'group-pinned' ?
+                      $r('sys.symbol.pin_fill') : row.item.id === 'group-all' ? $r('sys.symbol.folder') : $r('sys.symbol.message'))
+                      .fontSize(15).fontColor([row.item.id === 'group-pinned' ? $r('app.color.blue') : $r('app.color.muted')])
+                  }
                   Text(row.item.title).fontColor($r('app.color.muted')).fontSize(13).fontWeight(FontWeight.Medium)
                     .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
                   Text(row.item.count + ' 条').fontSize(12).fontColor($r('app.color.hint'))
@@ -1238,6 +1261,8 @@ export struct Threads {
         }.width('100%').layoutWeight(1).scrollBar(BarState.Off)
           // 首行仍让出标题高度，滚动时可从按钮下方经过，但不能与系统时间、电量重叠。
           .contentStartOffset(this.underTitle ? 64 : 0)
+          .contentEndOffset(this.bottomInset +
+            (!this.browsing && this.vm.width >= 600 && this.vm.width < 840 ? SIDEBAR_DOCK_SPACE : 0))
           .fadingEdge(this.underTitle)
           .onScrollIndex((first: number, last: number) => {
             this.shortList = first <= 1 && last >= this.rows.length - 1
@@ -1258,9 +1283,7 @@ export struct Threads {
           })
       }
     }.width('100%').height('100%').padding({ left: this.vm.width < 600 ? 16 : 12,
-      right: this.vm.width < 600 ? 16 : 12, top: this.topInset + (this.underTitle ? 0 : 64),
-      // 左栏直接让出导航区域，滚动中也不会遮住会话。手机仍由列表末尾留白。
-      bottom: !this.browsing && this.vm.width >= 600 && this.vm.width < 840 ? SIDEBAR_DOCK_SPACE : 0 })
+      right: this.vm.width < 600 ? 16 : 12, top: this.topInset + (this.underTitle ? 0 : 64) })
       .onSizeChange((_old: SizeOptions, size: SizeOptions) => { this.listHeight = Number(size.height) })
       .linearGradientBlur(this.underTitle ? this.titleBlur : 0, titleBlurMask(this.topInset + 56, this.listHeight))
   }

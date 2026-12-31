@@ -12,7 +12,7 @@ export class HostList {
   /** 每台电脑独立维护投影，重命名后重新生成该电脑的来源标签。 */
   project(shell: Shell, host: string, label: string): Shell {
     const projects: Project[] = shell.projects.map(p => ({
-      ...p, id: listKey(host, p.id), name: label + ' · ' + p.name, sourceId: host
+      ...p, id: listKey(host, p.id), name: label + ' · ' + p.name, sourceId: host, sourceName: p.name
     }))
     const threads = shell.threads.map(t => {
       const cached = this.rows.get(t)
