@@ -275,25 +275,31 @@ export struct HostRow {
   @Require @Param host: Host
   @Event onForget: () => void = () => {}
 
+  /** 主机管理同时标明所有已选电脑正在使用的线路。 */
+  @Computed
+  get connectedHost(): Client | undefined {
+    return this.vm.member(this.host.id)
+  }
+
   /** 同一台电脑可能同时支持云连接与直连，不能只比较主机编号。 */
   private current(): boolean {
     // 云端发现的局域网与尾网地址归属同一条账号记录。
-    if (this.host.cloud) return this.vm.current?.cloud === true && this.vm.current.id === this.host.id
-    return this.vm.isCurrentRoute(this.host)
+    if (this.host.cloud) return this.connectedHost?.current?.cloud === true
+    return this.connectedHost?.isCurrentRoute(this.host) === true
   }
 
   /** 已连接的当前主机返回会话，其他主机沿用原本的切换动作。 */
   private select(): void {
-    if (this.current() && this.vm.status === 'online') this.vm.overlay = ''
+    if (this.current() && this.connectedHost?.status === 'online') this.vm.overlay = ''
     else this.vm.selectHost(this.host)
   }
 
   /** 只有云主机提供健康检查，直连设备仅展示已保存地址。 */
   private subtitle(): string {
-    if (this.current() && this.vm.current) {
-      const state = this.vm.status === 'connecting' ? '连接中' : this.vm.status === 'expired' ? '授权已失效' :
-        this.vm.status === 'online' ? '在线' : '未连接'
-      return routeLabel(this.vm.current) + ' · ' + state + (this.host.cloud ? '' : ' · ' + this.host.url)
+    if (this.current() && this.connectedHost?.current) {
+      const state = this.connectedHost?.status === 'connecting' ? '连接中' : this.connectedHost?.status === 'expired' ? '授权已失效' :
+        this.connectedHost?.status === 'online' ? '在线' : '未连接'
+      return routeLabel(this.connectedHost?.current) + ' · ' + state + (this.host.cloud ? '' : ' · ' + this.host.url)
     }
     if (!this.host.cloud) return routeLabel(this.host) + ' · ' + this.host.url
     return 'T3 Connect · ' + (this.host.online === undefined ? '状态未知' : this.host.online ? '在线' : '离线')
@@ -304,9 +310,9 @@ export struct HostRow {
       Row({ space: 11 }) {
         Stack() {
           SymbolGlyph(this.host.cloud ? $r('sys.symbol.cloud') : $r('sys.symbol.desktop')).fontSize(21)
-            .fontColor([this.current() && this.vm.status === 'online' ? $r('app.color.green') : $r('app.color.blue')])
+            .fontColor([this.current() && this.connectedHost?.status === 'online' ? $r('app.color.green') : $r('app.color.blue')])
         }.width(38).height(38).borderRadius(13)
-          .backgroundColor(this.current() && this.vm.status === 'online' ? $r('app.color.success') : $r('app.color.tint'))
+          .backgroundColor(this.current() && this.connectedHost?.status === 'online' ? $r('app.color.success') : $r('app.color.tint'))
         Column({ space: 4 }) {
           Text(this.host.label).fontSize(15).fontWeight(FontWeight.Bold).fontColor($r('app.color.text'))
             .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -315,10 +321,10 @@ export struct HostRow {
           Text(this.vm.hostVersion(this.host.id)).fontSize(11).fontColor($r('app.color.muted'))
             .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
         }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-        if (this.current() && this.vm.status === 'online') {
+        if (this.current() && this.connectedHost?.status === 'online') {
           Row({ space: 5 }) {
             Row().width(6).height(6).borderRadius(3).backgroundColor($r('app.color.green'))
-            Text('当前').fontSize(12).fontColor($r('app.color.green')).fontWeight(FontWeight.Medium)
+            Text(this.vm.members.length > 1 ? '已选' : '当前').fontSize(12).fontColor($r('app.color.green')).fontWeight(FontWeight.Medium)
           }.padding({ left: 9, right: 9, top: 5, bottom: 5 }).backgroundColor($r('app.color.success')).borderRadius(16)
             .border({ width: 0.6, color: $r('app.color.greenLine') })
         } else {

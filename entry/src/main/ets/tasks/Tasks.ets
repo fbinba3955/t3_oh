@@ -1,3 +1,5 @@
+import { Client } from '../model/Client'
+import { HostBadge } from '../components/HostBadge'
 import { Transport } from '../protocol/Transport'
 import { BackgroundSummary, Shell, ModelChoice, Project, Thread } from '../model/Types'
 import { Chip, GlassPanel, LoadingRows, ScrollTitlePage } from '../components/Shared'
@@ -9,6 +11,7 @@ import {
 /** 任务随当前主机切换。离开页面只取消订阅，不中断主机上的任务。 */
 @ComponentV2
 export struct Tasks {
+  @Param @Require client: Client
   @Param transport: Transport | null = null
   @Param shell: Shell = { projects: [], threads: [], models: [] }
   @Param detailTasks: BackgroundSummary | undefined = undefined
@@ -586,13 +589,17 @@ export struct Tasks {
     Row({ space: 12 }) {
       Text('主机任务').layoutWeight(1).fontSize(this.wide ? 24 : 22).fontWeight(FontWeight.Bold)
         .fontColor($r('app.color.text'))
-      GlassPanel({ radius: 18, listTitle: true }) {
-        Row({ space: 7 }) {
-          Row().width(8).height(8).borderRadius(4)
-            .backgroundColor(this.transport ? $r('app.color.green') : $r('app.color.hint'))
-          Text(this.host || '未连接').fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.text'))
-            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: this.wide ? 260 : 116 })
-        }.padding({ left: 13, right: 13, top: 8, bottom: 8 })
+      if (this.client.ui.members.length > 1) {
+        HostBadge({ client: this.client, locked: this.editing || !!this.switching })
+      } else {
+        GlassPanel({ radius: 18, listTitle: true }) {
+          Row({ space: 7 }) {
+            Row().width(8).height(8).borderRadius(4)
+              .backgroundColor(this.transport ? $r('app.color.green') : $r('app.color.hint'))
+            Text(this.host || '未连接').fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.text'))
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: this.wide ? 260 : 116 })
+          }.padding({ left: 13, right: 13, top: 8, bottom: 8 })
+        }
       }
     }.width('100%').constraintSize({ maxWidth: 1200 }).padding({ left: 4, right: 4, top: this.wide ? 22 : 14 })
   }

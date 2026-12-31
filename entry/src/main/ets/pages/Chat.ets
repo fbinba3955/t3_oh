@@ -412,7 +412,7 @@ export struct Chat {
         if (rect.height > 0 && Math.abs(drift) > 0.5) this.scroller.scrollBy(0, drift)
       }
     } catch (e) {
-      if (version === this.scrollVersion && this.readingKey === this.vm.readingKey()) this.vm.error = (e as Error).message
+      if (version === this.scrollVersion && this.readingKey === this.vm.readingKey()) this.vm.ui.error = (e as Error).message
     } finally {
       if (version === this.scrollVersion) {
         this.older = false
@@ -429,7 +429,7 @@ export struct Chat {
       return
     }
     if (this.vm.draftLocked || this.vm.sending || this.uploading || this.vm.draft.trim() || this.vm.attachments !== '[]') {
-      this.vm.error = '请先处理当前草稿，再确认计划'
+      this.vm.ui.error = '请先处理当前草稿，再确认计划'
       return
     }
     const choice = copyChoice(this.vm.selection)
@@ -439,18 +439,19 @@ export struct Chat {
     this.vm.send(false,text)
   }
 
-  /** 消息链接只在当前已授权的主机内定位，不根据正文自动切换设备或恢复归档。 */
+  /** 只允许跳转到已勾选主机的已知会话，消息链接不会发起配对或恢复归档。 */
   private followThread(id: string, environmentId: string): void {
-    if (this.vm.current?.id !== environmentId) {
-      this.vm.error = '此会话位于另一台电脑，请先切换主机'
+    const peer = this.vm.ui.member(environmentId)
+    if (!peer) {
+      this.vm.ui.error = '请先选择此会话所属的电脑'
       return
     }
-    const target = this.vm.shell.threads.find((item: Thread) => item.id === id)
+    const target = peer.shell.threads.find((item: Thread) => item.id === id)
     if (!target || target.archived) {
-      this.vm.error = target ? '此会话已归档，请在会话列表中恢复' : '当前主机未找到此会话'
+      this.vm.ui.error = target ? '此会话已归档，请在会话列表中恢复' : '当前主机未找到此会话'
       return
     }
-    if (id !== this.vm.threadId) this.vm.open(id)
+    if (peer !== this.vm || id !== this.vm.threadId) peer.open(id)
   }
 
   /** 停止仅针对当前主机确认的那次运行。 */
@@ -460,7 +461,7 @@ export struct Chat {
     try {
       await this.vm.session?.stop(this.vm.threadId)
     } catch (e) {
-      this.vm.error = (e as Error).message
+      this.vm.ui.error = (e as Error).message
     } finally {
       this.stopping = false
     }
@@ -479,7 +480,7 @@ export struct Chat {
       const files = JSON.parse(this.vm.attachments) as ChatAttachment[]
       this.vm.setFiles(JSON.stringify(files.concat(JSON.parse(json) as ChatAttachment[])))
     } catch (e) {
-      if (currentDraft()) this.vm.error = (e as Error).message || '附件读取失败'
+      if (currentDraft()) this.vm.ui.error = (e as Error).message || '附件读取失败'
     } finally {
       this.uploading = false
     }
@@ -553,11 +554,11 @@ export struct Chat {
   /** 目标控制沿用主机的 /goal 协议，先将命令放进输入框供用户确认。 */
   private goalCommand(action: string): void {
     if (this.vm.draft || this.vm.attachments !== '[]' || this.vm.draftLocked || this.vm.sending) {
-      this.vm.error = '请先处理输入框中的消息和附件'
+      this.vm.ui.error = '请先处理输入框中的消息和附件'
       return
     }
     if (this.vm.active()?.selection.provider !== this.vm.selection.provider) {
-      this.vm.error = '请先切回当前目标的服务商实例'
+      this.vm.ui.error = '请先切回当前目标的服务商实例'
       return
     }
     this.vm.setDraft('/goal ' + action)
@@ -607,7 +608,7 @@ export struct Chat {
   /** 只有中屏原先有直达网页的入口，右侧工作区在所有断点都可独立开关。 */
   @Builder
   private workspaceButtons() {
-    if (this.vm.width >= 600 && this.vm.width < 840 && this.paneWidth >= 380) {
+    if (this.vm.ui.width >= 600 && this.vm.ui.width < 840 && this.paneWidth >= 380) {
       IconBtn({ luminous: true, icon: $r('sys.symbol.worldclock'), diameter: 36,
         label: '网页', action: () => this.vm.inspect('', 0, 'web') })
     }
@@ -643,12 +644,13 @@ export struct Chat {
           Row().width(1).height(10).backgroundColor($r('app.color.activeLine'))
         }
         if (this.wideHeader) {
-          Text((this.vm.shell.projects.find(p => p.id === this.vm.projectId)?.name || this.vm.current?.label || '无项目会话') +
+          Text((this.vm.ui.members.length > 1 ? this.vm.displayName + ' · ' : '') +
+            (this.vm.shell.projects.find(p => p.id === this.vm.projectId)?.name || this.vm.current?.label || '无项目会话') +
             (this.currentThread?.branch ? ' · ' + this.currentThread?.branch : ''))
             .fontSize(11).fontColor($r('app.color.muted')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
         } else {
           Row({ space: 4 }) {
-            Text(this.shortModel).fontSize(11).fontColor($r('app.color.muted'))
+            Text((this.vm.ui.members.length > 1 ? this.vm.displayName + ' · ' : '') + this.shortModel).fontSize(11).fontColor($r('app.color.muted'))
               .flexShrink(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
             SymbolGlyph($r('sys.symbol.chevron_down')).fontSize(10).fontColor([$r('app.color.hint')])
           }.layoutWeight(1)
@@ -656,26 +658,26 @@ export struct Chat {
       }.width('100%')
     }.alignItems(HorizontalAlign.Start).width('100%').padding({ left: 11, right: 9, top: 4, bottom: 4 })
       .focusable(true).defaultFocus(true)
-      .onClick(() => { this.vm.overlay = 'model' })
+      .onClick(() => { this.vm.ui.overlay = 'model' })
   }
 
   /** 只有标题操作位于系统标题区，正文遮挡和摘要轨独立布局。 */
   @Builder
   private titleRow() {
     Row({ space: 7 }) {
-      if (this.vm.width < 600) {
+      if (this.vm.ui.width < 600) {
         IconBtn({ luminous: true, icon: $r('sys.symbol.chevron_left'), label: '返回会话列表',
           diameter: 36, action: () => this.vm.leave() })
-      } else if (this.vm.width < 840) {
+      } else if (this.vm.ui.width < 840) {
         IconBtn({ luminous: true, icon: $r('sys.symbol.rectangle_lefthalf_inset_filled'), diameter: 36,
-          label: this.vm.collapsed ? '展开侧栏' : '收起侧栏', selected: !this.vm.collapsed,
-          action: () => this.vm.collapsed = !this.vm.collapsed })
+          label: this.vm.ui.collapsed ? '展开侧栏' : '收起侧栏', selected: !this.vm.ui.collapsed,
+          action: () => this.vm.ui.collapsed = !this.vm.ui.collapsed })
       }
       GlassPanel({ title: true, radius: 22, content: (): void => this.sessionTitle() }).layoutWeight(1)
       if (this.wideHeader) {
         GlassPanel({ title: true, radius: 18, content: (): void => this.modelTitle() })
           .accessibilityText('选择模型，' + this.vm.modelLabel(this.vm.selection))
-          .onClick(() => { this.vm.overlay = 'model' })
+          .onClick(() => { this.vm.ui.overlay = 'model' })
       }
       this.workspaceButtons()
     }.width('100%').height(58).padding({ left: 12, right: 12 })
@@ -811,7 +813,7 @@ export struct Chat {
             .fontSize(19).fontWeight(FontWeight.Bold)
             .fontColor($r('app.color.text'))
           Text(this.vm.cwd() || '无项目会话').fontSize(13).fontColor($r('app.color.hint')).maxLines(3).textAlign(TextAlign.Center)
-          Chip({ label: this.vm.modelLabel(this.vm.selection), action: () => this.vm.overlay = 'model' })
+          Chip({ label: this.vm.modelLabel(this.vm.selection), action: () => this.vm.ui.overlay = 'model' })
         }.width('100%').padding({ left: 18, right: 18, top: this.headerHeight + this.topInset + 18, bottom: this.messageEnd + 8 })
           .height('100%').justifyContent(FlexAlign.Center)
       } else {
@@ -825,7 +827,7 @@ export struct Chat {
           Repeat<Message>(this.timelineRows.items).each((row: RepeatItem<Message>) => {
             ListItem() {
               Column({ space: 6 }) {
-                MessageCard({ source: row.item, fontSizeValue: this.vm.font, expandedTools: this.vm.expandedTools,
+                MessageCard({ source: row.item, fontSizeValue: this.vm.ui.font, expandedTools: this.vm.ui.expandedTools,
                   modeName: modeLabel(this.vm.selection.mode), latest: row.index === this.timelineRows.items.length - 1,
                   sourceGroup: this.timelineRows.groups.get(row.item.id),
                   onToggleToolGroup: (id: string) => this.toggleToolGroup(id),
@@ -963,7 +965,7 @@ export struct Chat {
   /** 仅订阅已同步的前台会话，主机未开启建议时保持普通输入。 */
   @Computed
   get suggestionEpoch(): number {
-    return this.vm.promptSuggestions && this.vm.foreground && this.vm.canInteract && this.vm.threadId &&
+    return this.vm.ui.promptSuggestions && this.vm.foreground && this.vm.canInteract && this.vm.threadId &&
       this.vm.detail.id === this.vm.threadId ? this.vm.shell.suggestionEpoch ?? 0 : 0
   }
 
@@ -1032,7 +1034,7 @@ export struct Chat {
             if (this.vm.draftLocked) return
             this.vm.setDraft(text)
             this.commands = text === '/'
-            if (text.endsWith('@') && this.vm.cwd()) this.vm.overlay = 'files'
+            if (text.endsWith('@') && this.vm.cwd()) this.vm.ui.overlay = 'files'
           })
           .gestureModifier(new SuggestionGesture(this.offered, (offer: PromptSuggestion) => this.fillSuggestion(offer)))
           .onMouse((event: MouseEvent) => {
@@ -1048,7 +1050,7 @@ export struct Chat {
             .fontColor([this.vm.selection.mode === 'full-access' ? $r('app.color.orange') : $r('app.color.muted')])
           Text(modeLabel(this.vm.selection.mode)).fontSize(11).fontWeight(FontWeight.Medium).maxLines(1)
             .fontColor(this.vm.selection.mode === 'full-access' ? $r('app.color.orange') : $r('app.color.muted'))
-        }.height(28).onClick(() => { this.vm.overlay = 'model' }).accessibilityText('切换权限，' + modeLabel(this.vm.selection.mode))
+        }.height(28).onClick(() => { this.vm.ui.overlay = 'model' }).accessibilityText('切换权限，' + modeLabel(this.vm.selection.mode))
         if (this.usage) {
           Row({ space: 4 }) {
             if (this.usagePercent >= 0) {
@@ -1088,7 +1090,7 @@ export struct Chat {
   private useTool(tool: string): void {
     if (this.vm.draftLocked) return
     if (tool === '@') {
-      if (this.vm.cwd()) this.vm.overlay = 'files'
+      if (this.vm.cwd()) this.vm.ui.overlay = 'files'
     } else if (tool === '/') {
       this.commands = !this.commands
       this.extras = false
@@ -1168,7 +1170,7 @@ export struct Chat {
   /** 三栏时悬浮键盘可能停在中栏右下角。编辑期间将操作靠近工具组，整屏键盘仍按可用高度排版。 */
   @Computed
   get groupActions(): boolean {
-    return this.editing && this.vm.workspace && this.vm.width >= 840 && !this.shortPage
+    return this.editing && this.vm.workspace && this.vm.ui.width >= 840 && !this.shortPage
   }
 
   /** 主操作按当前运行状态切换文案，停止和排队保持独立入口。 */

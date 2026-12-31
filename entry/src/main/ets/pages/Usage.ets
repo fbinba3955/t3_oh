@@ -1,3 +1,4 @@
+import { HostBadge } from '../components/HostBadge'
 import { AgentIcon, Chip, GroupLabel, IconBtn, LoadingRows, ScrollTitlePage } from '../components/Shared'
 import { Client } from '../model/Client'
 import { AgentMark } from '../model/Types'
@@ -303,8 +304,12 @@ export struct Usage {
         Column({ space: 3 }) {
           Text(this.columns > 1 ? '用量与限额' : '用量').fontSize(23).fontWeight(FontWeight.Bold)
             .fontColor($r('app.color.text'))
-          Text(this.vm.current?.label ?? '').fontSize(12).fontColor($r('app.color.hint'))
-            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          if (this.vm.ui.members.length > 1) {
+            HostBadge({ client: this.vm })
+          } else {
+            Text(this.vm.current?.label ?? '').fontSize(12).fontColor($r('app.color.hint'))
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         if (!this.compact) {
           this.modes()

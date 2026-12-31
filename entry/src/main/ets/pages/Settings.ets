@@ -33,10 +33,10 @@ export struct Settings {
   }
 
   /** 只刷新默认设置的展示值，不覆盖正在运行的会话选择。 */
-  @Monitor('vm.current', 'vm.overlay', 'vm.loading')
+  @Monitor('vm.target.current', 'vm.overlay', 'vm.target.loading')
   private updateDefaults(): void {
-    const selected = this.vm.defaultSelection()
-    this.model = this.vm.modelLabel(selected)
+    const selected = this.vm.target.defaultSelection()
+    this.model = this.vm.target.modelLabel(selected)
     this.mode = modeLabel(selected.mode) + (selected.plan ? ' · 计划模式' : '')
   }
 
@@ -127,9 +127,9 @@ export struct Settings {
 
   /** 统计在线项目与服务商只读取当前连接，切换后原主机信息不会继续显示。 */
   private connectionLabel(): string {
-    if (this.vm.status === 'online' && this.vm.current) return routeLabel(this.vm.current) + ' · ' + this.vm.shell.projects.filter(p => !p.scratch).length + ' 个项目'
-    if (this.vm.status === 'connecting') return '连接中'
-    if (this.vm.status === 'expired') return '授权失效'
+    if (this.vm.target.status === 'online' && this.vm.target.current) return routeLabel(this.vm.target.current) + ' · ' + this.vm.target.shell.projects.filter(p => !p.scratch).length + ' 个项目'
+    if (this.vm.target.status === 'connecting') return '连接中'
+    if (this.vm.target.status === 'expired') return '授权失效'
     return '已断开'
   }
 
@@ -197,22 +197,22 @@ export struct Settings {
         Row({ space: 12 }) {
           Image($r('app.media.t3_icon')).width(46).height(46).borderRadius(14)
           Column({ space: 5 }) {
-            Text(this.vm.current?.label || '未连接主机').fontSize(18).fontWeight(FontWeight.Bold)
+            Text(this.vm.target.current?.label || '未连接主机').fontSize(18).fontWeight(FontWeight.Bold)
               .fontColor($r('app.color.text')).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
             Row({ space: 6 }) {
               Row().width(7).height(7).borderRadius(4)
-                .backgroundColor(this.vm.status === 'online' ? $r('app.color.green') : $r('app.color.orange'))
+                .backgroundColor(this.vm.target.status === 'online' ? $r('app.color.green') : $r('app.color.orange'))
               Text(this.connectionLabel()).fontSize(13).layoutWeight(1)
-                .fontColor(this.vm.status === 'online' ? $r('app.color.green') : $r('app.color.orange'))
+                .fontColor(this.vm.target.status === 'online' ? $r('app.color.green') : $r('app.color.orange'))
             }.width('100%')
-            if (this.vm.current) {
-              Text(this.vm.hostVersion(this.vm.current.id)).fontSize(12).fontColor($r('app.color.muted'))
+            if (this.vm.target.current) {
+              Text(this.vm.target.hostVersion(this.vm.target.current.id)).fontSize(12).fontColor($r('app.color.muted'))
                 .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
             }
           }.alignItems(HorizontalAlign.Start).layoutWeight(1)
         }.width('100%')
-        if (this.vm.reason && this.vm.status !== 'connecting' && this.vm.status !== 'online') {
-          Text(this.vm.reason).width('100%').fontSize(13).fontColor($r('app.color.muted'))
+        if (this.vm.target.reason && this.vm.target.status !== 'connecting' && this.vm.target.status !== 'online') {
+          Text(this.vm.target.reason).width('100%').fontSize(13).fontColor($r('app.color.muted'))
         }
         Row({ space: 8 }) {
           Button({ type: ButtonType.Capsule }) {
@@ -228,8 +228,8 @@ export struct Settings {
               Text('重新连接').fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.text'))
             }
           }.height(38).layoutWeight(1).backgroundColor($r('app.color.tile'))
-            .enabled(!!this.vm.current && this.vm.status !== 'connecting')
-            .onClick(() => { if (this.vm.current) this.vm.switchHost(this.vm.current) })
+            .enabled(!!this.vm.target.current && this.vm.target.status !== 'connecting')
+            .onClick(() => { if (this.vm.target.current) this.vm.target.switchHost(this.vm.target.current) })
         }.width('100%')
       }.width('100%').padding(16).backgroundColor($r('app.color.glassStrong')).borderRadius(22)
         .border({ color: $r('app.color.line'), width: 0.7 }).shadow({ radius: 10, color: $r('app.color.shadow'), offsetY: 4 })

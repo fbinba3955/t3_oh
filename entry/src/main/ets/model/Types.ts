@@ -44,6 +44,7 @@ export interface SendIds {
   commandId: string
 }
 export interface Project {
+  sourceId?: string
   // 临时会话的目录由主机维护，新建页只显示专用入口。
   scratch?: boolean
   id: string
@@ -84,6 +85,10 @@ export interface ThreadGoal {
   lastCheck?: string
 }
 export interface Thread {
+  // 仅融合列表携带来源信息，原始 ID 用于本机草稿、复制和协议调用。
+  sourceId?: string
+  sourceLabel?: string
+  originalId?: string
   agent?: AgentMark
   goal?: ThreadGoal
   goalDriver?: string

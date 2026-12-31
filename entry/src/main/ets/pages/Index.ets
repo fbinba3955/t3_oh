@@ -1,6 +1,6 @@
 import { GlassPanel, IconBtn, supportsImmersiveControls } from '../components/Shared'
 import { Threads } from '../components/Threads'
-import { ProjectPicker, ModelPicker, quickHostMenu } from '../components/Pickers'
+import { ProjectPicker, ModelPicker, HostSelector, quickHostMenu } from '../components/Pickers'
 import { FilePicker } from '../workspace/FilePicker'
 import { Workspace } from '../workspace/Workspace'
 import { Tasks } from '../tasks/Tasks'
@@ -244,11 +244,11 @@ struct Index {
     else if (this.vm.overlay) {
       this.vm.overlay = ''
       this.vm.link = ''
-    } else if (this.vm.workspace) {
-      if (!this.workspaceBack?.()) this.vm.workspace = false
+    } else if (this.vm.target.workspace) {
+      if (!this.workspaceBack?.()) this.vm.target.workspace = false
     } else if (this.vm.tab) this.vm.tab = this.activeNav === 2 && this.vm.tab !== 2 ? 2 : 0
     else if (this.vm.width >= 600 && this.vm.width < 840 && !this.showList) this.vm.collapsed = false
-    else if (this.vm.chat) this.vm.leave()
+    else if (this.vm.target.chat) this.vm.target.leave()
     else return false
     return true
   }
@@ -260,15 +260,22 @@ struct Index {
   }
 
   /** 切换主机由列表同步显隐，异步补齐同一主机的名称时不单独弹出底栏。 */
-  @Monitor('vm.chat', 'vm.tab')
+  @Monitor('vm.target.chat', 'vm.tab')
   private restoreDock(): void {
     if (this.vm.width < 600) this.browsing = false
   }
 
-  /** 角标只统计当前电脑未归档的待处理会话。 */
+  /** 离开临时面板时，下次新建仍优先使用最近打开会话的主机。 */
+  @Monitor('vm.overlay', 'vm.tab')
+  private resetPanelHost(): void {
+    this.vm.panelHost = ''
+  }
+
+  /** 角标只统计在线电脑已确认的待处理会话。 */
   @Computed
   get waitingCount(): number {
-    return this.vm.shell.threads.filter(t => !t.archived && t.status === 'waiting').length
+    return this.vm.members.reduce((sum: number, peer: Client) => sum +
+      (peer.status === 'online' && peer.shellLive ? peer.shell.threads.filter(t => !t.archived && t.status === 'waiting').length : 0), 0)
   }
 
   /** 仅从设置可达的页面归属设置，系统返回时也回到设置。 */
@@ -311,7 +318,7 @@ struct Index {
   /** 底栏与窄侧栏共用切换逻辑，离开聊天时关闭右侧面板。 */
   private selectTab(index: number): void {
     this.vm.tab = index
-    if (index !== 0) this.vm.workspace = false
+    if (index !== 0) this.vm.target.workspace = false
   }
 
   /** 页签使用上下排列的图标和标题，小侧栏也保留完整文案。 */
@@ -488,23 +495,23 @@ struct Index {
   /** 同一处处理文件跳转、代码反馈及额度查看。 */
   @Builder
   private inspector(compact: boolean, drawer: boolean = false) {
-    Workspace({ vm: this.vm, transport: this.vm.transport, threadId: this.vm.threadId, cwd: this.vm.cwd(),
-      compact: compact, drawer: drawer, status: this.vm.status, running: this.vm.active()?.status === 'running' || this.vm.active()?.status === 'waiting',
-      checkpointSequence: this.vm.detail.id === this.vm.threadId ? this.vm.detail.checkpointSequence ?? 0 : 0,
-      initialTab: this.vm.initialTab, filePath: this.vm.filePath, lineNumber: this.vm.line,
+    Workspace({ vm: this.vm, transport: this.vm.target.transport, threadId: this.vm.target.threadId, cwd: this.vm.target.cwd(),
+      compact: compact, drawer: drawer, status: this.vm.target.status, running: this.vm.target.active()?.status === 'running' || this.vm.target.active()?.status === 'waiting',
+      checkpointSequence: this.vm.target.detail.id === this.vm.target.threadId ? this.vm.target.detail.checkpointSequence ?? 0 : 0,
+      initialTab: this.vm.target.initialTab, filePath: this.vm.target.filePath, lineNumber: this.vm.target.line,
       onBackHandler: (handler?: () => boolean) => { this.workspaceBack = handler },
-      onClose: () => this.vm.workspace = false,
+      onClose: () => this.vm.target.workspace = false,
       onFeedback: (text: string) => {
         // 工作区可以在等待回执期间继续浏览，引用不能写入已提交的草稿。
-        if (this.vm.draftLocked) {
-          this.vm.error = this.vm.chat ? '请先确认当前消息的发送结果' : '请先打开会话再引用代码'
+        if (this.vm.target.draftLocked) {
+          this.vm.error = this.vm.target.chat ? '请先确认当前消息的发送结果' : '请先打开会话再引用代码'
           return
         }
-        this.vm.setDraft((this.vm.draft ? this.vm.draft + '\n' : '') + text)
-        if (this.vm.width < 840) this.vm.workspace = false
+        this.vm.target.setDraft((this.vm.target.draft ? this.vm.target.draft + '\n' : '') + text)
+        if (this.vm.width < 840) this.vm.target.workspace = false
         this.vm.tab = 0
         this.getUIContext().postFrameCallback(new NavigationFrame(() => {
-          if (this.vm.chat && this.vm.tab === 0 && !this.vm.overlay) {
+          if (this.vm.target.chat && this.vm.tab === 0 && !this.vm.overlay) {
             this.getUIContext().getFocusController().requestFocus('composer')
           }
         }))
@@ -515,13 +522,13 @@ struct Index {
   /** 首次打开宽屏时提供继续上次工作和新建会话两个真实入口。 */
   @Computed
   get recentThread(): Thread | undefined {
-    return this.vm.shell.threads.reduce<Thread | undefined>((last: Thread | undefined, t: Thread) => {
+    return this.vm.listShell.threads.reduce<Thread | undefined>((last: Thread | undefined, t: Thread) => {
       if (t.archived || (t.parentId && !t.forked)) return last
       return !last || last.time < t.time ? t : last
     }, undefined)
   }
 
-  /** 欢迎区域只展示当前主机的数据。 */
+  /** 欢迎区域与列表使用同一批主机。 */
   @Builder
   private welcome() {
     Column({ space: 13 }) {
@@ -531,8 +538,8 @@ struct Index {
           .shadow({ radius: 20, color: $r('app.color.shadow'), offsetY: 6 })
       }.margin({ bottom: 6 })
       Text('T3 Code').fontSize(28).fontWeight(FontWeight.Bold).fontColor($r('app.color.text'))
-      Text(this.vm.loading ? this.vm.current?.label ?? '' :
-        (this.vm.current?.label ?? '') + '  ·  ' + this.vm.shell.projects.filter(p => !p.scratch).length + ' 个项目')
+      Text((this.vm.members.length > 1 ? this.vm.members.length + ' 台主机' : this.vm.displayName) +
+        '  ·  ' + this.vm.listShell.projects.filter(p => !p.scratch).length + ' 个项目')
         .fontSize(14).fontColor($r('app.color.hint')).maxLines(1)
       Button({ type: ButtonType.Capsule }) {
         Row({ space: 7 }) {
@@ -553,7 +560,7 @@ struct Index {
           SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(15).fontColor([$r('app.color.hint')])
         }.width('86%').constraintSize({ maxWidth: 358 }).backgroundColor($r('app.color.glassStrong'))
           .padding(16).borderRadius(20).border({ width: 0.6, color: $r('app.color.line') })
-          .onClick(() => { if (this.recentThread) this.vm.open(this.recentThread.id) })
+          .onClick(() => { if (this.recentThread) this.vm.openRow(this.recentThread) })
       }
     }.width('100%').height('100%').justifyContent(FlexAlign.Center)
   }
@@ -561,16 +568,22 @@ struct Index {
   /** 对话占据中间可用区域，窄屏次级页面覆盖主视图。 */
   @Builder
   private content() {
-    if (this.vm.tab === 3) {
-      Usage({ vm: this.vm })
-    } else if (this.vm.tab === 1) {
-      Tasks({ transport: this.vm.status === 'online' ? this.vm.transport : null, shell: this.vm.shell,
-        detailTasks: this.vm.chat && this.vm.threadId === this.vm.detail.id ? this.vm.detail.background : undefined,
-        scope: this.vm.usageScope(), host: this.vm.current?.label ?? '', onOpen: (id: string) => this.vm.open(id) })
+    if (this.vm.tab === 3 || this.vm.tab === 1) {
+      ForEach([this.vm.panelClient], (peer: Client) => {
+        if (this.vm.tab === 3) {
+          Usage({ vm: peer })
+        } else {
+          Tasks({ client: peer, transport: peer.status === 'online' ? peer.transport : null, shell: peer.shell,
+            detailTasks: peer.chat && peer.threadId === peer.detail.id ? peer.detail.background : undefined,
+            scope: peer.usageScope(), host: peer.current?.label ?? '', onOpen: (id: string) => peer.open(id) })
+        }
+      }, (peer: Client) => peer.instanceKey + peer.current?.id)
     } else if (this.vm.tab === 2) {
       Settings({ vm: this.vm })
-    } else if (this.vm.chat) {
-      Chat({ vm: this.vm, topInset: this.topInset, bottomInset: this.bottomInset })
+    } else if (this.vm.target.chat) {
+      ForEach([this.vm.target], (peer: Client) => {
+        Chat({ vm: peer, topInset: this.topInset, bottomInset: this.bottomInset })
+      }, (peer: Client) => peer.instanceKey + peer.current?.id)
     } else if (this.vm.width >= 600) {
       this.welcome()
     } else {
@@ -588,14 +601,14 @@ struct Index {
   /** 仅用户打开工作区时让出宽度，关闭后恢复完整的会话栏。 */
   @Computed
   get listWidth(): number {
-    if (!this.vm.workspace || this.vm.width < 840) return this.threadPanelWidth
+    if (!this.vm.target.workspace || this.vm.width < 840) return this.threadPanelWidth
     return Math.max(230, Math.min(this.threadPanelWidth, this.vm.width - this.inspectorWidth - 366))
   }
 
   /** 中屏只有聊天页常驻侧栏开关，其他页面保留左栏内的底部导航。宽屏另有独立导航轨。 */
   @Computed
   get showList(): boolean {
-    if (this.vm.width < 840) return !this.vm.chat || this.vm.tab !== 0 || !this.vm.collapsed
+    if (this.vm.width < 840) return !this.vm.target.chat || this.vm.tab !== 0 || !this.vm.collapsed
     return this.vm.tab === 0 && !this.vm.collapsed
   }
 
@@ -621,12 +634,12 @@ struct Index {
       }
       Stack({ alignContent: Alignment.Bottom }) {
         Column() { this.content() }.width('100%').height('100%')
-        if (this.vm.width < 600 && (this.vm.tab !== 0 || (!this.vm.chat && !this.browsing))) {
+        if (this.vm.width < 600 && (this.vm.tab !== 0 || (!this.vm.target.chat && !this.browsing))) {
           this.phoneDock()
         }
       }.layoutWeight(1).height('100%')
-        .padding({ bottom: this.vm.tab === 0 && this.vm.chat ? 0 : this.bottomInset })
-      if (this.vm.workspace && this.vm.width >= 840 && this.vm.tab === 0) {
+        .padding({ bottom: this.vm.tab === 0 && this.vm.target.chat ? 0 : this.bottomInset })
+      if (this.vm.target.workspace && this.vm.width >= 840 && this.vm.tab === 0) {
         Divider().vertical(true).color($r('app.color.line')).strokeWidth(0.65).edgeBackground()
         Column() { this.inspector(true) }.width(this.inspectorWidth)
           .height('100%').padding({ bottom: this.bottomInset }).backgroundColor($r('app.color.elev')).edgeBackground()
@@ -639,7 +652,7 @@ struct Index {
   private workspaceDrawer() {
     Stack({ alignContent: Alignment.End }) {
       Row().width('100%').height('100%').backgroundColor('#30000000').edgeBackground()
-        .onClick(() => this.vm.workspace = false).transition(TransitionEffect.OPACITY.animation({ duration: 140 }))
+        .onClick(() => this.vm.target.workspace = false).transition(TransitionEffect.OPACITY.animation({ duration: 140 }))
       Column() { this.inspector(true, true) }
         .width(Math.min(458, this.vm.width * 0.64)).height('calc(100% - 20vp)').margin({ right: 10 })
         .borderRadius(26).clip(true).backdropBlur(28).backgroundColor($r('app.color.glass'))
@@ -658,16 +671,18 @@ struct Index {
         .backdropBlur(this.vm.width >= 600 ? 34 : 0).edgeBackground().onClick(() => this.vm.overlay = '')
       Column() {
         if (this.vm.overlay === 'project') {
-          ProjectPicker({ vm: this.vm })
+          ForEach([this.vm.panelClient], (peer: Client) => {
+            ProjectPicker({ vm: peer })
+          }, (peer: Client) => peer.instanceKey + peer.current?.id)
         } else if (this.vm.overlay === 'files') {
-          FilePicker({ transport: this.vm.transport, cwd: this.vm.cwd(), onClose: () => this.vm.overlay = '',
+          FilePicker({ transport: this.vm.target.transport, cwd: this.vm.target.cwd(), onClose: () => this.vm.overlay = '',
             onPick: (path: string) => {
-              if (this.vm.draftLocked || this.vm.overlay !== 'files') return
-              this.vm.setDraft(this.vm.draft.replace(/@$/,'') + '@' + path + ' ')
+              if (this.vm.target.draftLocked || this.vm.overlay !== 'files') return
+              this.vm.target.setDraft(this.vm.target.draft.replace(/@$/,'') + '@' + path + ' ')
               this.vm.overlay = ''
             } })
         } else {
-          ModelPicker({ vm: this.vm })
+          ModelPicker({ vm: this.vm.target })
         }
       }.width(this.vm.width < 600 ? '100%' : Math.min(this.vm.width - 56, this.vm.overlay === 'project' ? 704 : 780))
         .height(this.vm.width < 600 ? '100%' : '90%')
@@ -682,7 +697,7 @@ struct Index {
   build() {
     Stack({ alignContent: Alignment.Top }) {
       // 透明滚动顶栏直接透出画布，仅聊天详情保留原有光晕。
-      if (this.vm.chat && this.vm.tab === 0 && this.vm.current && this.vm.overlay !== 'hosts') {
+      if (this.vm.target.chat && this.vm.tab === 0 && this.vm.current && this.vm.overlay !== 'hosts') {
         Row().width('100%').height(224).radialGradient({ center: ['50%', '0%'], radius: 215,
           colors: [[$r('app.color.glow'), 0], [Color.Transparent, 1]] })
           .edgeBackground().scale({ x: 1.25, y: 0.68, centerY: 0 }).hitTestBehavior(HitTestMode.None)
@@ -706,12 +721,18 @@ struct Index {
           this.split()
         }.width('100%').height(LayoutPolicy.matchParent)
           .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.BOTTOM])
-        if (this.vm.workspace && this.vm.width >= 600 && this.vm.width < 840) {
+        if (this.vm.target.workspace && this.vm.width >= 600 && this.vm.width < 840) {
           this.workspaceDrawer()
-        } else if (this.vm.workspace && (this.vm.width < 600 || this.vm.tab !== 0)) {
+        } else if (this.vm.target.workspace && (this.vm.width < 600 || this.vm.tab !== 0)) {
           Column() { this.inspector(false) }.width('100%').height('100%').backgroundColor($r('app.color.bg')).edgeBackground()
         }
-        if (this.vm.overlay) {
+        if (this.vm.overlay === 'members') {
+          Stack() {
+            Row().width('100%').height('100%').backgroundColor($r('app.color.glassMask')).edgeBackground()
+              .onClick(() => this.vm.overlay = '')
+            HostSelector({ vm: this.vm })
+          }.width('100%').height('100%')
+        } else if (this.vm.overlay) {
           this.picker()
         }
       }
@@ -721,7 +742,7 @@ struct Index {
           .margin(14).onClick(() => this.vm.error = '')
       }
     }.width('100%').height('100%')
-      .backgroundColor(this.vm.chat && this.vm.tab === 0 ? $r('app.color.bg') : $r('app.color.canvas')).edgeBackground()
+      .backgroundColor(this.vm.target.chat && this.vm.tab === 0 ? $r('app.color.bg') : $r('app.color.canvas')).edgeBackground()
     .onAreaChange((_old: Area, area: Area) => this.resize(Number(area.width)))
   }
 }

@@ -1,3 +1,4 @@
+import { HostBadge } from './HostBadge'
 import { Client, copyChoice, defaults, modeLabel } from '../model/Client'
 import { ModelChoice, Project, Selection, SpeedTier } from '../model/Types'
 import { Host } from '../protocol/Transport'
@@ -34,30 +35,46 @@ function hostChoice(vm: Client, host: Host) {
 @Builder
 export function quickHostMenu(vm: Client) {
   Menu() {
-    if (vm.current) {
-      MenuItemGroup({ header: '当前主机 · ' + vm.current.label }) {
-        ForEach(vm.routes, (host: Host) => {
-          hostChoice(vm, host)
-        }, (host: Host) => routeKey(host) + routeHint(vm, host))
-        MenuItem({ content: vm.refreshingRoutes ? '正在检测线路…' : '刷新线路',
-          startIcon: $r('sys.symbol.arrow_clockwise') })
-          .enabled(!vm.refreshingRoutes).onClick(() => vm.refreshRoutes())
-      }
-    }
-    if (vm.hosts.some(host => host.id !== vm.current?.id)) {
-      MenuItemGroup({ header: '直连' }) {
-        ForEach(vm.hosts.filter(h => h.id !== vm.current?.id), (host: Host) => {
-          hostChoice(vm, host)
-        }, (host: Host) => routeKey(host) + host.label)
-      }
-    }
-    if (vm.cloudHosts.some(host => host.id !== vm.current?.id) || vm.cloudError) {
-      MenuItemGroup({ header: vm.syncing ? '云端中继 · 同步中' : '云端中继' }) {
-        ForEach(vm.cloudHosts.filter(h => h.id !== vm.current?.id), (host: Host) => {
-          hostChoice(vm, host)
-        }, (host: Host) => host.id + host.label)
+    MenuItem({ content: '多主机模式', labelInfo: vm.multiMode ? '已选 ' + vm.members.length + ' 台  ›' : '选择电脑  ›' })
+      .onClick(() => vm.overlay = 'members')
+    if (vm.multiMode) {
+      MenuItemGroup({ header: '已选主机 · 点击切回单台' }) {
+        ForEach(vm.members, (peer: Client) => {
+          MenuItem({ content: peer.displayName, labelInfo: peer.connectionHint })
+            .onClick(() => { if (peer.current) vm.chooseHosts([peer.current.id], false) })
+        }, (peer: Client) => peer.instanceKey + peer.current?.id)
+        MenuItem({ content: '刷新全部线路', startIcon: $r('sys.symbol.arrow_clockwise') })
+          .enabled(!vm.members.some(peer => peer.refreshingRoutes)).onClick(() => vm.refreshMembers())
         if (vm.cloudError && !vm.syncing) {
           MenuItem({ content: '重新加载云主机' }).onClick(() => vm.syncCloud())
+        }
+      }
+    } else {
+      if (vm.current) {
+        MenuItemGroup({ header: '当前主机 · ' + vm.current.label }) {
+          ForEach(vm.routes, (host: Host) => {
+            hostChoice(vm, host)
+          }, (host: Host) => routeKey(host) + routeHint(vm, host))
+          MenuItem({ content: vm.refreshingRoutes ? '正在检测线路…' : '刷新线路',
+            startIcon: $r('sys.symbol.arrow_clockwise') })
+            .enabled(!vm.refreshingRoutes).onClick(() => vm.refreshRoutes())
+        }
+      }
+      if (vm.hosts.some(host => host.id !== vm.current?.id)) {
+        MenuItemGroup({ header: '直连' }) {
+          ForEach(vm.hosts.filter(h => h.id !== vm.current?.id), (host: Host) => {
+            hostChoice(vm, host)
+          }, (host: Host) => routeKey(host) + host.label)
+        }
+      }
+      if (vm.cloudHosts.some(host => host.id !== vm.current?.id) || vm.cloudError) {
+        MenuItemGroup({ header: vm.syncing ? '云端中继 · 同步中' : '云端中继' }) {
+          ForEach(vm.cloudHosts.filter(h => h.id !== vm.current?.id), (host: Host) => {
+            hostChoice(vm, host)
+          }, (host: Host) => host.id + host.label)
+          if (vm.cloudError && !vm.syncing) {
+            MenuItem({ content: '重新加载云主机' }).onClick(() => vm.syncCloud())
+          }
         }
       }
     }
@@ -80,6 +97,75 @@ function selectionDot(selected: () => boolean) {
   }.width(18).height(18).borderRadius(9)
     .backgroundColor(selected() ? $r('app.color.brand') : Color.Transparent)
     .border({ width: 1.2, color: selected() ? $r('app.color.blue') : $r('app.color.activeLine') })
+}
+
+/** 多选期间只编辑本地草稿，确认后才增减主机连接。 */
+@ComponentV2
+export struct HostSelector {
+  @Param @Require vm: Client
+  @Local private selected: string[] = []
+
+  /** 预选已连接的环境，同一电脑的多条线路只列一次。 */
+  aboutToAppear(): void {
+    this.selected = this.vm.members.map(peer => peer.current?.id ?? '')
+  }
+
+  /** 主机列表异步变化时，不提交已经解绑的主机。 */
+  @Computed
+  get chosen(): string[] {
+    return this.vm.computers.filter(h => this.selected.includes(h.id)).map(h => h.id)
+  }
+
+  /** 可以先清空再重选，提交前至少需要一台电脑。 */
+  private toggle(id: string): void {
+    this.selected = this.selected.includes(id) ? this.selected.filter(value => value !== id) : this.selected.concat(id)
+  }
+
+  /** 只给已连接的主机标注实际线路。 */
+  @Builder
+  private device(host: Host) {
+    Row({ space: 11 }) {
+      SymbolGlyph($r('sys.symbol.desktop')).fontSize(20)
+        .fontColor([this.selected.includes(host.id) ? $r('app.color.blue') : $r('app.color.muted')])
+      Column({ space: 3 }) {
+        Text(this.vm.hostLabel(host)).fontSize(15).fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.text')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        Text(this.vm.member(host.id)?.connectionHint ?? (host.online === false ? '离线' : '自动选择线路'))
+          .fontSize(12).fontColor($r('app.color.hint'))
+      }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+      selectionDot(() => this.selected.includes(host.id))
+    }.width('100%').height(60).padding({ left: 14, right: 14 })
+      .backgroundColor(this.selected.includes(host.id) ? $r('app.color.tint') : $r('app.color.panel'))
+      .border({ radius: 17, width: 0.8, color: this.selected.includes(host.id) ? $r('app.color.blueLine') : $r('app.color.line') })
+      .accessibilityGroup(true).accessibilitySelected(this.selected.includes(host.id))
+      .onClick(() => this.toggle(host.id))
+  }
+
+  build() {
+    Column({ space: 14 }) {
+      Row({ space: 10 }) {
+        Column({ space: 5 }) {
+          Text('多主机模式').fontSize(20).fontWeight(FontWeight.Bold).fontColor($r('app.color.text'))
+          Text('合并显示所选电脑的会话').fontSize(13).fontColor($r('app.color.muted'))
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        IconBtn({ icon: $r('sys.symbol.xmark'), label: '取消', diameter: 34, action: () => this.vm.overlay = '' })
+      }.width('100%')
+      List({ space: 8 }) {
+        ForEach(this.vm.computers, (host: Host) => {
+          ListItem() { this.device(host) }
+        }, (host: Host) => JSON.stringify([host.id, host.label, host.online]))
+      }.width('100%').height(this.vm.computers.length * 68 - 8).flexShrink(1).scrollBar(BarState.Auto)
+      Row({ space: 10 }) {
+        Chip({ label: '取消', heightValue: 44, action: () => this.vm.overlay = '' })
+        Button('确认选择 · ' + this.chosen.length + ' 台').fontSize(15).fontColor(Color.White)
+          .backgroundColor($r('app.color.brand')).height(44).layoutWeight(1).enabled(this.chosen.length > 0)
+          .onClick(() => this.vm.chooseHosts(this.chosen, this.chosen.length > 1))
+      }.width('100%')
+    }.width('90%').constraintSize({ maxWidth: 430, maxHeight: '80%' }).padding(18)
+      .backgroundColor($r('app.color.elev')).borderRadius(26)
+      .border({ width: 0.7, color: $r('app.color.glassRim') })
+      .shadow({ radius: 24, color: $r('app.color.glassShadow'), offsetY: 8 })
+  }
 }
 
 /** 以现有会话状态统计项目，无需为每个项目额外读取 Git 或文件目录。 */
@@ -167,9 +253,9 @@ export struct ProjectPicker {
     try {
       const known = this.vm.shell.projects.find(p => p.cwd === this.path.trim())
       const id = known?.id ?? await session.addProject(this.path)
-      if (this.vm.session === session && this.vm.overlay === 'project') this.start(id)
+      if (this.vm.session === session && this.vm.ui.overlay === 'project') this.start(id)
     } catch (e) {
-      if (this.vm.session === session) this.vm.error = (e as Error).message
+      if (this.vm.session === session) this.vm.ui.error = (e as Error).message
     } finally {
       this.busy = false
     }
@@ -179,20 +265,24 @@ export struct ProjectPicker {
   @Builder
   private header() {
     Row({ space: 10 }) {
-      IconBtn({ icon: $r('sys.symbol.xmark'), label: '关闭', action: () => this.vm.overlay = '' })
-      Text(this.adding ? '添加目录' : this.vm.width >= 600 ? '新建会话 · 选择项目' : '新建会话')
+      IconBtn({ icon: $r('sys.symbol.xmark'), label: '关闭', action: () => this.vm.ui.overlay = '' })
+      Text(this.adding ? '添加目录' : this.vm.ui.width >= 600 ? '新建会话 · 选择项目' : '新建会话')
         .fontColor($r('app.color.text')).fontWeight(FontWeight.Bold).fontSize(20)
         .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-      Row({ space: 6 }) {
-        Row().width(8).height(8).borderRadius(4)
-          .backgroundColor(this.vm.status === 'online' ? $r('app.color.green') : $r('app.color.orange'))
-        Text(this.vm.current?.label ?? '电脑').fontSize(12).fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.text')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          .constraintSize({ maxWidth: this.vm.width < 380 ? 60 : 116 })
-        Text(this.vm.status === 'online' && this.vm.current ? routeLabel(this.vm.current) : '离线')
-          .fontSize(11).fontColor($r('app.color.muted'))
-      }.padding({ left: 10, right: 10, top: 7, bottom: 7 }).borderRadius(18).backgroundColor($r('app.color.glass'))
-        .border({ width: 0.7, color: $r('app.color.line') }).shadow({ radius: 7, offsetY: 2, color: $r('app.color.shadow') })
+      if (this.vm.ui.members.length > 1) {
+        HostBadge({ client: this.vm, locked: this.busy || this.adding })
+      } else {
+        Row({ space: 6 }) {
+          Row().width(8).height(8).borderRadius(4)
+            .backgroundColor(this.vm.status === 'online' ? $r('app.color.green') : $r('app.color.orange'))
+          Text(this.vm.current?.label ?? '电脑').fontSize(12).fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.text')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            .constraintSize({ maxWidth: this.vm.ui.width < 380 ? 60 : 116 })
+          Text(this.vm.status === 'online' && this.vm.current ? routeLabel(this.vm.current) : '离线')
+            .fontSize(11).fontColor($r('app.color.muted'))
+        }.padding({ left: 10, right: 10, top: 7, bottom: 7 }).borderRadius(18).backgroundColor($r('app.color.glass'))
+          .border({ width: 0.7, color: $r('app.color.line') }).shadow({ radius: 7, offsetY: 2, color: $r('app.color.shadow') })
+      }
     }.width('100%')
   }
 
@@ -278,8 +368,8 @@ export struct ProjectPicker {
         ForEach(this.matches, (p: Project) => {
           ListItem() { this.projectRow(p.id, p.name, p.cwd) }
         }, (p: Project) => p.id + '|' + p.name + '|' + p.cwd)
-      }.lanes(this.vm.width >= 700 && this.matches.length > 1 ? 2 : 1, 9).width('100%').layoutWeight(this.shortPanel ? 0 : 1)
-        .height(this.shortPanel ? Math.min(228, Math.ceil(this.matches.length / (this.vm.width >= 700 && this.matches.length > 1 ? 2 : 1)) * 78) : '100%')
+      }.lanes(this.vm.ui.width >= 700 && this.matches.length > 1 ? 2 : 1, 9).width('100%').layoutWeight(this.shortPanel ? 0 : 1)
+        .height(this.shortPanel ? Math.min(228, Math.ceil(this.matches.length / (this.vm.ui.width >= 700 && this.matches.length > 1 ? 2 : 1)) * 78) : '100%')
         .nestedScroll({ scrollForward: NestedScrollMode.SELF_FIRST, scrollBackward: NestedScrollMode.SELF_FIRST })
     } else {
       Stack() {
@@ -315,10 +405,10 @@ export struct ProjectPicker {
         SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([$r('app.color.blue')])
       }.width('100%').padding({ left: 4, right: 4, top: 2, bottom: 2 }).enabled(!this.busy).onClick(() => this.adjusting = true)
       Row({ space: 9 }) {
-        if (this.adding || this.vm.width >= 600) {
+        if (this.adding || this.vm.ui.width >= 600) {
           Chip({ label: '取消', heightValue: 46, disabled: this.busy, action: () => {
             if (this.adding) this.adding = false
-            else this.vm.overlay = ''
+            else this.vm.ui.overlay = ''
           } })
         }
         Button(this.adding ? '添加并开始' : this.project ? '在 ' + this.project.name + ' 中开始新会话' : '开始新会话')
@@ -407,7 +497,7 @@ export struct ModelPicker {
 
   /** 当前会话、项目选择中的草稿及新会话默认配置各自独立。 */
   aboutToAppear(): void {
-    this.asDefault = this.vm.overlay === 'defaults'
+    this.asDefault = this.vm.ui.overlay === 'defaults'
     this.choice = this.asDefault ? this.vm.defaultSelection() : copyChoice(this.draft ?? this.vm.selection)
     this.loadQuota()
   }
@@ -455,7 +545,7 @@ export struct ModelPicker {
   /** 项目选择器中的配置面板空间更窄，保留手机的两列实例和单列模型。 */
   @Computed
   get split(): boolean {
-    return this.vm.width >= 720 && !this.draft
+    return this.vm.ui.width >= 720 && !this.draft
   }
 
   /** 切换模型或实例后重新使用主机默认档位，重复点击当前模型保留选择。 */
@@ -467,7 +557,7 @@ export struct ModelPicker {
   /** 从项目页进入会回到项目选择，其他入口关闭弹层。 */
   private close(result?: Selection): void {
     if (this.draft) this.onFinish(result)
-    else this.vm.overlay = ''
+    else this.vm.ui.overlay = ''
   }
 
   /** 确认后只写入勾选的作用范围，默认值按当前电脑分开保存。 */
@@ -516,17 +606,17 @@ export struct ModelPicker {
   private header() {
     Row({ space: 10 }) {
       Column({ space: 4 }) {
-        Text(this.vm.overlay === 'defaults' ? '默认模型与权限' : '模型与执行控制')
+        Text(this.vm.ui.overlay === 'defaults' ? '默认模型与权限' : '模型与执行控制')
           .fontColor($r('app.color.text')).fontWeight(FontWeight.Bold).fontSize(20)
         Text((this.vm.current?.label ?? '当前主机') + ' · ' + this.providers.length + ' 个服务商实例')
           .fontColor($r('app.color.hint')).fontSize(12).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-      if (this.split && this.vm.overlay !== 'defaults') {
+      if (this.split && this.vm.ui.overlay !== 'defaults') {
         this.scope()
       }
       IconBtn({ icon: $r('sys.symbol.xmark'), label: '关闭', action: () => this.close() })
     }.width('100%')
-    if (!this.split && this.vm.overlay !== 'defaults') {
+    if (!this.split && this.vm.ui.overlay !== 'defaults') {
       this.scope()
     }
   }
@@ -576,7 +666,7 @@ export struct ModelPicker {
   private instances() {
     Column({ space: 8 }) {
       this.section('服务商实例', () => this.split ? '' : '按账号区分')
-      GridRow({ columns: this.split || this.vm.width < 340 ? 1 : 2, gutter: 8 }) {
+      GridRow({ columns: this.split || this.vm.ui.width < 340 ? 1 : 2, gutter: 8 }) {
         ForEach(this.providers, (m: ModelChoice) => {
           GridCol() { this.provider(m) }
         }, (m: ModelChoice) => m.provider + '|' + m.label + '|' + m.model + '|' + JSON.stringify(m.agent))

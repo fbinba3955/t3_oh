@@ -5,7 +5,7 @@ import { Thread } from './Types'
 /** 只通知已观察到的状态变化，避免首次同步把历史会话全部推一次。 */
 export class Notify {
   private states = new Map<string, string>()
-  private nextId = Date.now() % 100000000
+  private static nextId = Date.now() % 100000000
 
   /** 通知权限由用户在开关处主动开启。 */
   async enable(context: common.UIAbilityContext): Promise<boolean> {
@@ -25,7 +25,7 @@ export class Notify {
   }
 
   /** 只对对应线程的完成、异常和等待状态发送本地通知。 */
-  update(hostId: string, current: string, threads: Thread[], flags: boolean[], cloud: boolean): void {
+  update(hostId: string, current: string, threads: Thread[], flags: boolean[], cloud: boolean, hostName: string): void {
     for (const thread of threads) {
       const last = this.states.get(thread.id)
       // 连续两次提问之间可能没有运行态更新，按请求标识区分。
@@ -40,7 +40,7 @@ export class Notify {
         if (question && flags[3]) label = '等待你的回答'
         if (!question && flags[2]) label = '等待你的审批'
       }
-      if (label) this.publish(hostId, thread, label, cloud).catch(() => {
+      if (label) this.publish(hostId, thread, hostName ? hostName + ' · ' + label : label, cloud).catch(() => {
         console.warn('T3 Code 本地通知发送失败')
       })
     }
@@ -48,7 +48,7 @@ export class Notify {
 
   /** 通知只携带定位标识，打开后从主机核实当前状态。 */
   private async publish(hostId: string, thread: Thread, label: string, cloud: boolean): Promise<void> {
-    const id = ++this.nextId
+    const id = ++Notify.nextId
     const target = await wantAgent.getWantAgent({
       wants: [{ bundleName: 'com.fly.t3oh', abilityName: 'EntryAbility',
         parameters: { t3Open: JSON.stringify([hostId, thread.id, cloud ? 'cloud' : 'direct']) } }],

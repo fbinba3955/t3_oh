@@ -1,3 +1,4 @@
+import { listKey } from '../model/HostList'
 import { Client } from '../model/Client'
 import { Thread, Project } from '../model/Types'
 import { IconBtn, Chip, LoadingRows, AgentIcon, GlassPanel, LuminousTitle, titleBlurMask, titleBlurRadius } from './Shared'
@@ -29,7 +30,7 @@ class RowItem {
   key(byActivity: boolean): string {
     const t = this.thread
     if (!t) return JSON.stringify(['group', this.id, this.title, String(this.count)])
-    return JSON.stringify(['thread', this.id, t.project, this.projectName, t.title, t.status, String(t.archived), String(t.pinned), !!t.settled,
+    return JSON.stringify(['thread', this.id, t.sourceLabel, t.project, this.projectName, t.title, t.status, String(t.archived), String(t.pinned), !!t.settled,
       t.branch, t.worktreePath, t.parentId ?? '', String(t.forked), t.runStatus ?? '', t.requestKind ?? '', String(t.agentCount), String(t.planReady),
       t.goal?.status ?? '', String(this.first), String(this.last), String(byActivity ? t.activityTime ?? t.time : t.time),
       t.agent?.driver, t.agent?.accent, t.agent?.badge, t.agent?.iconUrl, t.selection.provider, t.selection.model, t.selection.effort])
@@ -37,9 +38,9 @@ class RowItem {
 }
 
 /** 最新模式只在运行状态和用户发言时间变化时调整顺序，同一时刻用会话标识稳定排序。 */
-function latestOrder(a: Thread, b: Thread): number {
-  const aRunning = a.status === 'running'
-  const bRunning = b.status === 'running'
+function latestOrder(a: Thread, b: Thread, live: Set<string>): number {
+  const aRunning = a.status === 'running' && (!a.sourceId || live.has(a.sourceId))
+  const bRunning = b.status === 'running' && (!b.sourceId || live.has(b.sourceId))
   if (aRunning !== bRunning) return aRunning ? -1 : 1
   if (a.time !== b.time) return b.time - a.time
   return a.id === b.id ? 0 : a.id < b.id ? -1 : 1
@@ -105,7 +106,7 @@ export struct Threads {
   /** 云端列表补回设备名称时，保持用户已输入的搜索和选择。 */
   @Computed
   get hostKey(): string {
-    return this.vm.current?.id ?? ''
+    return JSON.stringify(this.vm.members.map(p => p.current?.id))
   }
 
   /** 主机变化后清除旧项目的选择。 */
@@ -127,7 +128,7 @@ export struct Threads {
   }
 
   /** 进入编辑、切换页面或列表变空时保留搜索和底栏入口。 */
-  @Monitor('batch', 'renaming', 'vm.tab', 'vm.threadId', 'hasRows', 'projectFilter', 'archive', 'filter')
+  @Monitor('batch', 'renaming', 'vm.tab', 'vm.target.threadId', 'hasRows', 'projectFilter', 'archive', 'filter')
   private showControls(): void {
     this.travel = 0
     this.browsing = false
@@ -180,26 +181,32 @@ export struct Threads {
   @Computed
   get listThreads(): Thread[] {
     const archive = this.archive
-    return this.vm.shell.threads.filter(t => t.archived === archive && (archive || !t.parentId || !!t.forked))
+    return this.vm.listShell.threads.filter(t => t.archived === archive && (archive || !t.parentId || !!t.forked))
   }
 
   /** 打开多层子任务时，侧栏沿父级高亮所属会话，遇到独立分叉停止回溯。 */
   @Computed
   get selectedThreadId(): string {
-    if (!this.vm.chat) return ''
-    let current = this.vm.active()
+    const target = this.vm.target
+    if (!target.chat) return ''
+    let current = target.active()
     const visited = new Set<string>()
     while (current && current.parentId && !current.forked && !visited.has(current.id)) {
       visited.add(current.id)
       const parent = current.parentId
-      current = this.vm.shell.threads.find(t => t.id === parent)
+      current = target.shell.threads.find(t => t.id === parent)
     }
-    return current?.id ?? this.vm.threadId
+    const id = current?.id ?? target.threadId
+    return this.vm.members.length > 1 ? listKey(target.current?.id ?? '', id) : id
   }
 
-  /** 项目与会话属于当前主机。直连和云端可指向同一环境，按主机标识去重。 */
+  /** 多机模式统计所选环境，单机模式保留原有已保存环境总数。 */
   @Computed
   get totalLabel(): string {
+    if (this.vm.multiMode) {
+      return '共 ' + this.listThreads.length + ' 个会话 · ' + this.projectNames.size + ' 个项目 · ' +
+        this.vm.members.length + ' 个环境'
+    }
     const environments = new Set<string>()
     for (const host of this.vm.hosts.concat(this.vm.cloudHosts)) {
       if (host.id) environments.add(host.id)
@@ -251,7 +258,7 @@ export struct Threads {
   @Computed
   get projectNames(): Map<string, string> {
     const names = new Map<string, string>()
-    for (const project of this.vm.shell.projects) {
+    for (const project of this.vm.listShell.projects) {
       if (!project.scratch) names.set(project.id, project.name)
     }
     return names
@@ -265,7 +272,13 @@ export struct Threads {
     if (!needle && !hideSettled) return this.listThreads
     const projects = this.projectNames
     return this.listThreads.filter(t => (!hideSettled || !t.settled) &&
-      (!needle || (t.title + ' ' + (projects.get(t.project) ?? '无项目')).toLowerCase().includes(needle)))
+      (!needle || ((t.sourceLabel ?? '') + ' ' + t.title + ' ' + (projects.get(t.project) ?? '无项目')).toLowerCase().includes(needle)))
+  }
+
+  /** 多机列表只用实时状态做运行和待办筛选，离线预览仍可以按时间浏览。 */
+  @Computed
+  get liveHosts(): Set<string> {
+    return new Set(this.vm.members.filter(p => p.status === 'online' && p.shellLive).map(p => p.current?.id ?? ''))
   }
 
   /** 项目面板的计数跟随当前状态筛选。 */
@@ -274,8 +287,8 @@ export struct Threads {
     const results = this.searchResults
     if (this.archive) return results
     switch (this.filter) {
-      case 1: return results.filter(t => t.status === 'running')
-      case 2: return results.filter(t => t.status === 'waiting')
+      case 1: return results.filter(t => t.status === 'running' && (!t.sourceId || this.liveHosts.has(t.sourceId)))
+      case 2: return results.filter(t => t.status === 'waiting' && (!t.sourceId || this.liveHosts.has(t.sourceId)))
       case 3: return results.filter(t => !!t.settled)
       case PINNED_FILTER: return results.filter(t => !!t.pinned)
       default: return results
@@ -293,8 +306,10 @@ export struct Threads {
       if (latest && t.settled) continue
       if (project !== undefined && (projects.has(t.project) ? t.project : '') !== project) continue
       if (t.pinned) counts[PINNED_FILTER]++
-      if (t.status === 'running') counts[1]++
-      if (t.status === 'waiting') counts[2]++
+      if (!t.sourceId || this.liveHosts.has(t.sourceId)) {
+        if (t.status === 'running') counts[1]++
+        if (t.status === 'waiting') counts[2]++
+      }
     }
     return counts
   }
@@ -308,7 +323,8 @@ export struct Threads {
     const list = id === undefined ? this.matchingThreads.slice() :
       this.matchingThreads.filter(t => (projects.has(t.project) ? t.project : '') === id)
     if (this.latest) {
-      list.sort(latestOrder)
+      const live = this.liveHosts
+      list.sort((a: Thread, b: Thread) => latestOrder(a, b, live))
     } else {
       list.sort((a: Thread, b: Thread) => {
         if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1
@@ -328,22 +344,42 @@ export struct Threads {
       })
     }
     const groups = new Map<string, Thread[]>()
+    // 置顶独立汇总。普通项目按主机分区，同名项目和临时会话也不能混到一起。
+    const devices = new Map<string, string[]>()
     for (const t of list) {
-      const key = t.pinned ? 'pinned' : this.vm.byProject ? (projects.has(t.project) ? t.project : '') : 'all'
-      if (!groups.has(key)) groups.set(key, [])
+      const host = this.vm.byProject && !t.pinned ? t.sourceId ?? '' : ''
+      const project = projects.has(t.project) ? t.project : host ? listKey(host, '') : ''
+      const key = t.pinned ? 'pinned' : this.vm.byProject ? project : 'all'
+      if (!groups.has(key)) {
+        groups.set(key, [])
+        if (!devices.has(host)) devices.set(host, [])
+        devices.get(host)?.push(key)
+      }
       groups.get(key)?.push(t)
     }
     const result: RowItem[] = []
-    groups.forEach((items: Thread[], key: string) => {
-      const header = new RowItem()
-      header.id = 'group-' + key
-      header.title = key === 'pinned' ? '已置顶' : key === 'all' ? '全部会话' : projects.get(key) ?? '无项目'
-      if (key !== 'all' && key !== 'pinned' && items[0].branch && items.every(t => t.branch === items[0].branch)) {
-        header.title += ' · ' + items[0].branch
+    devices.forEach((keys: string[], host: string) => {
+      const label = groups.get(keys[0])?.[0]?.sourceLabel ?? ''
+      if (host) {
+        const device = new RowItem()
+        device.id = 'device-' + host
+        device.title = label
+        device.count = keys.reduce((n: number, key: string) => n + (groups.get(key)?.length ?? 0), 0)
+        result.push(device)
+        if (this.folded.includes(device.id)) return
       }
-      header.count = items.length
-      result.push(header)
-      if (!this.folded.includes(header.id)) {
+      for (const key of keys) {
+        const items = groups.get(key) ?? []
+        const header = new RowItem()
+        header.id = 'group-' + key
+        header.title = key === 'pinned' ? '已置顶' : key === 'all' ? '全部会话' : projects.get(key) ?? '无项目'
+        if (host && header.title.startsWith(label + ' · ')) header.title = header.title.slice(label.length + 3)
+        if (key !== 'all' && key !== 'pinned' && items[0].branch && items.every(t => t.branch === items[0].branch)) {
+          header.title += ' · ' + items[0].branch
+        }
+        header.count = items.length
+        result.push(header)
+        if (this.folded.includes(header.id)) continue
         for (const t of items) {
           const item = new RowItem()
           item.id = t.id
@@ -357,25 +393,38 @@ export struct Threads {
     return result
   }
 
+  /** 来源已被取消时不允许把操作转交给其他电脑。 */
+  private ownerOf(t: Thread): Client | undefined {
+    return t.sourceId ? this.vm.member(t.sourceId) : this.vm
+  }
+
+  /** 离线缓存可浏览，写入和待办状态必须来自该电脑的实时快照。 */
+  private online(t: Thread): boolean {
+    return this.liveHosts.has(t.sourceId ?? this.vm.current?.id ?? '')
+  }
+
   /** 搞定和撤销仅更新主机标记，保持当前会话打开。归档或删除后才退出详情。 */
   private async manage(id: string, action: string): Promise<void> {
-    const session = this.vm.session
-    if (!session || this.busy) return
-    if (this.vm.status !== 'online' || !this.vm.shellLive) {
+    const row = this.vm.listShell.threads.find(item => item.id === id)
+    if (!row || this.busy) return
+    const peer = this.ownerOf(row)
+    const session = peer?.session
+    const raw = row.originalId ?? id
+    if (!peer || !session || !this.online(row)) {
       this.vm.error = '等待主机同步后再管理会话'
       return
     }
     this.busy = true
     try {
       if (action === 'fork') {
-        const next = await session.fork(id)
-        if (this.vm.session === session) this.vm.open(next)
+        const next = await session.fork(raw)
+        if (peer.session === session) peer.open(next)
       } else {
-        await session.manage(id, action, this.newTitle)
-        if (session !== this.vm.session) return
-        if (action === 'delete') this.vm.forgetDetail(id)
+        await session.manage(raw, action, this.newTitle)
+        if (session !== peer.session) return
+        if (action === 'delete') peer.forgetDetail(raw)
         this.renaming = ''
-        if (id === this.vm.threadId && ['archive', 'delete'].includes(action)) this.vm.leave()
+        if (raw === peer.threadId && ['archive', 'delete'].includes(action)) peer.leave()
       }
       this.selected = this.selected.filter(value => value !== id)
     } catch (e) {
@@ -387,9 +436,9 @@ export struct Threads {
 
   /** 归档顺序执行以控制对主机的写入压力。 */
   private async batchArchive(): Promise<void> {
-    const session = this.vm.session
+    const hosts = this.hostKey
     for (const id of this.selected) {
-      if (session !== this.vm.session) return
+      if (hosts !== this.hostKey) return
       await this.manage(id, 'archive')
     }
     this.batch = this.selected.length > 0
@@ -397,9 +446,12 @@ export struct Threads {
 
   /** 只有显式删除才请求主机永久移除。 */
   private confirmDelete(t: Thread): void {
-    this.getUIContext().showAlertDialog({ title: '删除这条会话？', message: t.title + ' 将从电脑和手机中删除。',
+    const owner = this.ownerOf(t)?.current?.id
+    this.getUIContext().showAlertDialog({ title: '删除这条会话？', message: (t.sourceLabel ? t.sourceLabel + ' · ' : '') + t.title + ' 将从电脑和手机中删除。',
       primaryButton: { value: '取消', action: () => {} },
-      secondaryButton: { value: '删除', fontColor: $r('app.color.red'), action: () => this.manage(t.id, 'delete') } })
+      secondaryButton: { value: '删除', fontColor: $r('app.color.red'), action: () => {
+        if (owner && this.ownerOf(t)?.current?.id === owner) this.manage(t.id, 'delete')
+      } } })
   }
 
   /** 选中和打开分开处理，批量模式不会切换右侧内容。 */
@@ -409,7 +461,7 @@ export struct Threads {
     } else if (t.archived) {
       this.manage(t.id, 'restore')
     } else {
-      this.vm.open(t.id)
+      this.vm.openRow(t)
     }
   }
 
@@ -420,7 +472,7 @@ export struct Threads {
 
   /** 从当前行取工作树，普通会话沿用所属项目的工作目录。 */
   private threadPath(t: Thread): string {
-    return t.worktreePath || this.vm.shell.projects.find(project => project.id === t.project)?.cwd || ''
+    return t.worktreePath || this.vm.listShell.projects.find(project => project.id === t.project)?.cwd || ''
   }
 
   /** 只复制选中的字段，选完收回当前行。 */
@@ -433,7 +485,7 @@ export struct Threads {
   @Builder
   private copyMenu(t: Thread) {
     Menu() {
-      MenuItem({ content: '会话 ID' }).onClick(() => this.copyField(t.id))
+      MenuItem({ content: '会话 ID' }).onClick(() => this.copyField(t.originalId ?? t.id))
       MenuItem({ content: '分支' }).enabled(!!t.branch).onClick(() => this.copyField(t.branch ?? ''))
       MenuItem({ content: '路径' }).enabled(!!this.threadPath(t)).onClick(() => this.copyField(this.threadPath(t)))
     }
@@ -503,7 +555,7 @@ export struct Threads {
   }
 
   /** 项目被移除、会话搞定或取消置顶时，不批量操作已隐藏的条目。 */
-  @Monitor('vm.shell', 'latest')
+  @Monitor('vm.listShell', 'latest')
   private checkSelection(): void {
     if (this.projectFilter && !this.projectNames.has(this.projectFilter)) {
       this.projectFilter = undefined
@@ -520,7 +572,7 @@ export struct Threads {
   @Computed
   get projectOptions(): Project[] {
     const keyword = this.projectQuery.trim().toLowerCase()
-    return this.vm.shell.projects.filter(p => !p.scratch &&
+    return this.vm.listShell.projects.filter(p => !p.scratch &&
       (!keyword || (p.name + ' ' + p.cwd).toLowerCase().includes(keyword)))
   }
 
@@ -544,16 +596,17 @@ export struct Threads {
   /** 连接与项目筛选共用一行。收到首份快照后直接显示项目。 */
   @Computed
   get connectionLabel(): string {
+    if (this.vm.members.length > 1) return ''
     if (this.vm.status === 'connecting') return '连接中'
     if (this.vm.status === 'expired') return '授权失效'
     if (this.vm.status !== 'online') return '离线'
-    return this.vm.loading && !this.vm.shell.projects.length && !this.vm.shell.threads.length ? '正在加载项目' : ''
+    return this.vm.loading && !this.vm.listShell.projects.length && !this.vm.listShell.threads.length ? '正在加载项目' : ''
   }
 
   /** 掉线时收起选择面板，保留当前条件，重连后仍能回到已选项目。 */
   @Monitor('vm.status')
   private connectionChanged(): void {
-    if (this.vm.status !== 'online') {
+    if (this.vm.members.length === 1 && this.vm.status !== 'online') {
       this.projectSheetOpen = false
       if (this.vm.status !== 'connecting') this.showControls()
     }
@@ -574,7 +627,10 @@ export struct Threads {
     this.projectFilter = id
     this.selected = []
     if (id !== undefined && !this.latest && this.filter !== PINNED_FILTER) {
-      this.folded = this.folded.filter(key => key !== 'group-pinned' && key !== 'group-' + (this.vm.byProject ? id : 'all'))
+      const host = this.vm.listShell.projects.find(p => p.id === id)?.sourceId
+      this.folded = this.folded.filter(key => key !== 'group-pinned' && key !== 'group-' + (this.vm.byProject ? id : 'all') &&
+        (!key.startsWith('device-') || (!!host && key !== 'device-' + host)) &&
+        (id !== '' || !this.vm.members.some(p => key === 'group-' + listKey(p.current?.id ?? '', ''))))
     }
   }
 
@@ -684,6 +740,9 @@ export struct Threads {
     if (fold) {
       next.push('group-pinned', 'group-')
       for (const id of this.projectNames.keys()) next.push('group-' + id)
+      if (this.vm.members.length > 1) {
+        for (const p of this.vm.members) next.push('device-' + p.current?.id, 'group-' + listKey(p.current?.id ?? '', ''))
+      }
     }
     this.folded = next
   }
@@ -803,6 +862,8 @@ export struct Threads {
   @Computed
   get titleRoute(): string {
     const host = this.vm.current
+    if (this.vm.members.length > 1) return this.hostWidth >= 166 ?
+      this.vm.members.filter(p => p.status === 'online').length + ' 在线' : ''
     if (!host || this.vm.status !== 'online' || this.hostWidth < 156) return ''
     return this.hostWidth < 180 && host.cloud && !host.directKind ? '中继' : routeLabel(host)
   }
@@ -824,9 +885,9 @@ export struct Threads {
   private hostContent() {
     Row({ space: 6 }) {
       Row().width(7).height(7).borderRadius(4)
-        .backgroundColor(this.vm.status === 'online' ? $r('app.color.green') : $r('app.color.orange'))
-        .shadow({ radius: 5, color: this.vm.status === 'online' ? $r('app.color.green') : $r('app.color.orange') })
-      Text(this.vm.current?.label ?? '连接主机').fontSize(this.vm.width < 600 ? 17 : 15)
+        .backgroundColor(this.vm.members.every(p => p.status === 'online') ? $r('app.color.green') : $r('app.color.orange'))
+        .shadow({ radius: 5, color: this.vm.members.every(p => p.status === 'online') ? $r('app.color.green') : $r('app.color.orange') })
+      Text(this.vm.members.length > 1 ? this.vm.members.length + ' 台主机' : this.vm.current?.label ?? '连接主机').fontSize(this.vm.width < 600 ? 17 : 15)
         .fontWeight(FontWeight.Bold).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         .fontColor($r('app.color.text')).constraintSize({ maxWidth: this.hostNameWidth }).flexShrink(1)
       if (this.titleRoute) {
@@ -867,8 +928,7 @@ export struct Threads {
   /** 待办按实时会话统计，不受关键词、折叠和项目筛选限制，缓存不产生待办入口。 */
   @Computed
   get pendingThreads(): Thread[] {
-    if (!this.vm.shellLive || this.vm.status !== 'online') return []
-    return this.vm.shell.threads.filter(t => !t.archived && t.status === 'waiting')
+    return this.vm.listShell.threads.filter(t => !t.archived && t.status === 'waiting' && this.online(t))
       .sort((a: Thread, b: Thread) => (b.activityTime ?? b.time) - (a.activityTime ?? a.time))
   }
 
@@ -888,7 +948,8 @@ export struct Threads {
 
   /** 已在其他客户端处理的请求不再跳转。只定位请求卡片，由用户确认后再提交。 */
   private openPending(id: string): void {
-    if (this.pendingThreads.some(t => t.id === id)) this.vm.open(id, '', true)
+    const row = this.pendingThreads.find(t => t.id === id)
+    if (row) this.vm.openRow(row, true)
   }
 
   /** 多条待办可从右侧菜单直接选择，正文始终直达当前展示的会话。 */
@@ -896,7 +957,7 @@ export struct Threads {
   private pendingMenu() {
     Menu() {
       ForEach(this.pendingThreads, (t: Thread) => {
-        MenuItem({ content: this.statusText(t) + ' · ' + t.title }).onClick(() => this.openPending(t.id))
+        MenuItem({ content: this.statusText(t) + ' · ' + (t.sourceLabel ? t.sourceLabel + ' · ' : '') + t.title }).onClick(() => this.openPending(t.id))
       }, (t: Thread) => JSON.stringify([t.id, t.title, t.requestKind]))
     }
   }
@@ -911,7 +972,7 @@ export struct Threads {
         Column({ space: 2 }) {
           Text(this.pendingLabel).fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.text'))
             .minFontSize(11).maxFontSize(13).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-          Text(this.pendingThreads[0]?.title ?? '').fontSize(12).fontColor($r('app.color.muted'))
+          Text((this.pendingThreads[0]?.sourceLabel ? this.pendingThreads[0].sourceLabel + ' · ' : '') + (this.pendingThreads[0]?.title ?? '')).fontSize(12).fontColor($r('app.color.muted'))
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         Text('处理').fontSize(12).fontColor($r('app.color.orange')).fontWeight(FontWeight.Medium)
@@ -953,7 +1014,7 @@ export struct Threads {
 
   /** 主机缓存中的活跃状态尚未确认，先按普通静态圆点展示。 */
   private liveStatus(t: Thread): boolean {
-    return this.vm.shellLive && this.vm.status === 'online' && !t.archived &&
+    return this.online(t) && !t.archived &&
       (t.status === 'waiting' || t.status === 'running' || t.status === 'failed')
   }
 
@@ -984,7 +1045,8 @@ export struct Threads {
     else if (t.planReady) parts.push('待确认计划')
     else if (t.parentId) parts.push(t.forked ? '分叉会话' : '子任务')
     else if (t.goal?.status === 'active') parts.push('目标进行中')
-    if (projectName) parts.push(projectName)
+    if (projectName) parts.push(t.sourceLabel && projectName.startsWith(t.sourceLabel + ' · ') ?
+      projectName.slice(t.sourceLabel.length + 3) : projectName)
     return parts.join(' · ')
   }
 
@@ -1005,9 +1067,18 @@ export struct Threads {
   /** 底行先给状态和草稿留位，智能体与模型整组靠右，长模型名只在剩余宽度内省略。 */
   @Builder
   private badges(t: Thread, projectName: string) {
-    if (this.metadata(t, projectName)) {
-      Text(this.metadata(t, projectName)).fontSize(11).fontColor($r('app.color.hint'))
-        .width('100%').maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+    if (t.sourceLabel || this.metadata(t, projectName)) {
+      Row({ space: 6 }) {
+        if (t.sourceLabel) {
+          Text(t.sourceLabel + (this.online(t) ? '' : this.ownerOf(t)?.status === 'online' ? ' · 同步中' :
+            ' · ' + (this.ownerOf(t)?.connectionHint ?? '离线'))).fontSize(11).maxLines(1)
+            .fontColor(this.online(t) ? $r('app.color.muted') : $r('app.color.orange'))
+            .backgroundColor($r('app.color.tile')).padding({ left: 6, right: 6 }).height(18).borderRadius(9)
+            .constraintSize({ maxWidth: '60%' }).textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        Text(this.metadata(t, projectName)).fontSize(11).fontColor($r('app.color.hint'))
+          .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+      }.width('100%')
     }
     Row({ space: 4 }) {
       if (t.archived || t.settled || t.status !== 'idle') {
@@ -1015,7 +1086,7 @@ export struct Threads {
       } else if (!this.metadata(t, projectName)) {
         Text(this.statusText(t)).fontSize(11).fontColor($r('app.color.hint')).maxLines(1)
       }
-      if (this.vm.hasDraft(t.id)) {
+      if (this.ownerOf(t)?.hasDraft(t.originalId ?? t.id)) {
         Text('草稿').fontSize(11).fontColor($r('app.color.muted')).padding({ left: 6, right: 6 }).maxLines(1)
           .height(19).borderRadius(10).backgroundColor($r('app.color.tile'))
       }
@@ -1024,7 +1095,7 @@ export struct Threads {
         Text(t.selection.model || '默认模型').fontSize(11).fontColor($r('app.color.hint')).maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1)
       }.layoutWeight(1).justifyContent(FlexAlign.End).accessibilityGroup(true)
-        .accessibilityText(this.vm.modelLabel(t.selection))
+        .accessibilityText(this.ownerOf(t)?.modelLabel(t.selection) ?? '')
     }.width('100%').constraintSize({ minHeight: 19 })
   }
 
@@ -1107,13 +1178,13 @@ export struct Threads {
           IconBtn({ icon: $r('sys.symbol.xmark'), label: '取消', action: () => this.renaming = '' })
         }
       }
-      if (this.vm.readingListCache) {
+      if (this.vm.readingListCache && !this.vm.listShell.threads.length) {
         Blank()
-      } else if ((this.vm.loading || this.vm.status === 'connecting') && !this.vm.shell.threads.length &&
-        !this.vm.shell.projects.length && !this.vm.shellLive) {
+      } else if ((this.vm.loading || this.vm.status === 'connecting') && !this.vm.listShell.threads.length &&
+        !this.vm.listShell.projects.length && !this.vm.shellLive) {
         LoadingRows()
         Blank()
-      } else if (!this.vm.shell.threads.length && this.vm.status !== 'online') {
+      } else if (!this.vm.listShell.threads.length && !this.vm.members.some(p => p.status === 'online')) {
         Column({ space: 12 }) {
           Text(this.vm.reason || '与电脑的连接已断开').fontSize(13).fontColor($r('app.color.muted')).textAlign(TextAlign.Center)
         }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center)
@@ -1148,14 +1219,15 @@ export struct Threads {
                 this.threadRow(row.item.thread!, row.item)
               } else {
                 Row({ space: 5 }) {
-                  SymbolGlyph(row.item.id === 'group-pinned' ? $r('sys.symbol.pin_fill') : $r('sys.symbol.folder'))
+                  SymbolGlyph(row.item.id.startsWith('device-') ? $r('sys.symbol.desktop') : row.item.id === 'group-pinned' ? $r('sys.symbol.pin_fill') : $r('sys.symbol.folder'))
                     .fontSize(15).fontColor([row.item.id === 'group-pinned' ? $r('app.color.blue') : $r('app.color.muted')])
                   Text(row.item.title).fontColor($r('app.color.muted')).fontSize(13).fontWeight(FontWeight.Medium)
                     .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
                   Text(row.item.count + ' 条').fontSize(12).fontColor($r('app.color.hint'))
                   SymbolGlyph(this.folded.includes(row.item.id) ? $r('sys.symbol.chevron_right') : $r('sys.symbol.chevron_down'))
                     .fontSize(12).fontColor([$r('app.color.hint')])
-                }.width('100%').padding({ left: 4, right: 6, top: 10, bottom: 7 }).onClick(() => {
+                }.width('100%').padding({ left: this.vm.members.length > 1 && row.item.id.startsWith('group-') &&
+                  row.item.id !== 'group-pinned' && row.item.id !== 'group-all' ? 16 : 4, right: 6, top: 10, bottom: 7 }).onClick(() => {
                   const id = row.item.id
                   this.folded = this.folded.includes(id) ? this.folded.filter(k => k !== id) : this.folded.concat(id)
                 })

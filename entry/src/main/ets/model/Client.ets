@@ -1,3 +1,4 @@
+import { HostList } from './HostList'
 import { common, ConfigurationConstant } from '@kit.AbilityKit'
 import { util } from '@kit.ArkTS'
 import { CloudAccount } from '../protocol/CloudAccount'
@@ -101,7 +102,7 @@ export class Client {
   @Trace readingDetailCache: boolean = false
   @Trace shellLive: boolean = false
   @Trace detailLive: boolean = false
-  readonly cache: ConversationCache = new ConversationCache()
+  cache: ConversationCache = new ConversationCache()
   // 仍然串行发送，但只锁住等待本次回执的草稿，允许切换后编辑另一会话。
   @Trace private sendingKey: string = ''
   // 附件挑选期间可能重新进入编辑页并完成了一次发送，旧结果不可追加到下一条。
@@ -159,6 +160,252 @@ export class Client {
   // 按最近阅读顺序保留 32 个位置，无需订阅列表刷新或写入磁盘。
   private positions: Map<string, ReadingPosition> = new Map()
 
+  // 主窗口独占生命周期和页面偏好。附加实例只启动本机的网络连接与订阅。
+  // 重新建立同名主机时也必须重建旧表单和回调。
+  readonly instanceKey: string = util.generateRandomUUID()
+  @Trace private owner: Client | undefined = undefined
+  @Trace private peers: Client[] = []
+  @Trace private selectedIds: string[] = []
+  @Trace private focusId: string = ''
+  @Trace multiMode: boolean = false
+  private projection: HostList = new HostList()
+
+  /** 页面级操作（导航、弹层、外观）始终由同一个窗口处理。 */
+  get ui(): Client {
+    return this.owner ?? this
+  }
+
+  /** 使用环境 ID 去重，授权和地址仍由原有线路管理维护。 */
+  @Computed
+  get computers(): Host[] {
+    const hosts = new Map<string, Host>()
+    for (const host of this.hosts.concat(this.cloudHosts)) hosts.set(host.id, host)
+    if (this.current) hosts.set(this.current.id, this.current)
+    return Array.from(hosts.values())
+  }
+
+  /** 列表与通知仅访问已选的连接。 */
+  @Computed
+  get members(): Client[] {
+    return this.current ? [this as Client].concat(this.peers) : []
+  }
+
+  /** 详情、文件及发送使用同一实例。切换详情不会断开其他电脑。 */
+  @Computed
+  get target(): Client {
+    return this.peers.find(p => p.current?.id === this.focusId) ?? this
+  }
+
+  // 新建、用量和任务面板临时指定数据源，和正在查看的会话分开。
+  @Trace panelHost: string = ''
+
+  /** 未指定时默认上次打开会话的主机。 */
+  @Computed
+  get panelClient(): Client {
+    return this.member(this.panelHost) ?? this.target
+  }
+
+  /** 同名主机在菜单和来源标签使用相同的简称。 */
+  @Computed
+  get displayName(): string {
+    return this.current ? this.ui.hostLabel(this.current) : '未连接'
+  }
+
+  /** 已选电脑展示实际线路，选择其他主机不改变它的连接。 */
+  @Computed
+  get connectionHint(): string {
+    if (this.status === 'online' && this.current) return routeLabel(this.current)
+    if (this.status === 'connecting') return '连接中'
+    return this.status === 'expired' ? '授权失效' : '离线'
+  }
+
+  /** 增减单台主机，不允许取消最后一台。 */
+  toggleMember(id: string): void {
+    const ids = this.selectedIds.includes(id) ? this.selectedIds.filter(value => value !== id) :
+      this.selectedIds.concat(id)
+    this.chooseHosts(ids, true)
+  }
+
+  /** 聚合行仅用于展示，打开时定位原始会话。 */
+  openRow(row: Thread, pending: boolean = false): void {
+    const peer = row.sourceId ? this.member(row.sourceId) : this
+    const id = row.originalId ?? row.id
+    if (peer?.shell.threads.some(item => item.id === id)) peer.open(id, '', pending)
+  }
+
+  /** 根据来源查找所属连接。连接已移除时不能退回到另一台主机。 */
+  member(id: string): Client | undefined {
+    return this.members.find(p => p.current?.id === id)
+  }
+
+  /** 同名主机用环境标识末尾区分。 */
+  hostLabel(host: Host): string {
+    return this.computers.some(h => h.label === host.label && h.id !== host.id) ?
+      host.label + ' · ' + host.id.slice(-5) : host.label
+  }
+
+  /** 只在多选时生成组合键，单机仍复用原有快照。 */
+  @Computed
+  get projectedShell(): Shell {
+    const host = this.current
+    if (!host || !this.ui.peers.length) return this.shell
+    return this.projection.project(this.shell, host.id, this.ui.hostLabel(host))
+  }
+
+  /** 合并的是列表视图，模型目录、工作区与会话详情始终留在各自主机。 */
+  @Computed
+  get listShell(): Shell {
+    if (!this.peers.length) return this.shell
+    const result: Shell = { projects: [], threads: [], models: [] }
+    for (const peer of this.members) {
+      const source = peer.projectedShell
+      result.projects = result.projects.concat(source.projects)
+      result.threads = result.threads.concat(source.threads)
+    }
+    return result
+  }
+
+  /** 切换详情时只释放之前的详情订阅，输入内容已按主机持久化。 */
+  private focus(client: Client): boolean {
+    if (!client.current || client.disposed || this.member(client.current.id) !== client) return false
+    const previous = this.target
+    if (previous !== client && previous.chat) previous.leave()
+    this.panelHost = ''
+    this.focusId = client.current.id
+    if (this.multiMode && this.store.get('multiFocus') !== this.focusId) this.store.put('multiFocus', this.focusId)
+    return true
+  }
+
+  /** 仅保存环境标识，账号或本机授权变化时重新对照可用主机。 */
+  private saveMembers(): void {
+    this.store.put('multiHosts', this.multiMode ? JSON.stringify(this.selectedIds) : '')
+    this.store.put('multiFocus', this.multiMode ? this.focusId : '')
+    this.store.flush()
+  }
+
+  /** 使用已恢复的授权清单重新建立连接，不从偏好保存或读取任何令牌。 */
+  private restoreMembers(): void {
+    const raw = this.store.get('multiHosts')
+    if (!raw) return
+    try {
+      const ids = JSON.parse(raw) as string[]
+      if (!Array.isArray(ids) || !ids.length || !ids.every(id => typeof id === 'string')) return
+      this.selectedIds = ids
+      this.multiMode = true
+      this.focusId = this.store.get('multiFocus')
+    } catch {
+      this.store.put('multiHosts', '')
+    }
+  }
+
+  /** 取消选中或退出登录时，作废所有在途回调，不影响窗口级监听。 */
+  private retire(): void {
+    this.disposed = true
+    this.disconnect()
+  }
+
+  /** 已有连接保留，只有新增电脑才创建独立的 Transport、Session 和线路探测。 */
+  private reconcileMembers(): void {
+    if (this.owner || this.disposed) return
+    const next: Client[] = []
+    if (this.multiMode && this.current) {
+      for (const host of this.computers) {
+        if (host.id === this.current.id || !this.selectedIds.includes(host.id)) continue
+        const existing = this.peers.find(p => p.current?.id === host.id)
+        const peer = existing ?? new Client()
+        peer.owner = this
+        peer.store = this.store
+        peer.cache = this.cache
+        peer.accountName = this.accountName
+        peer.relay = this.relay
+        const routesChanged = peer.hosts !== this.hosts || peer.cloudHosts !== this.cloudHosts
+        if (existing && routesChanged) peer.cancelRoutes()
+        peer.hosts = this.hosts
+        peer.cloudHosts = this.cloudHosts
+        peer.foreground = this.foreground
+        const active = peer.current
+        const removed = active && (active.cloud ? !this.cloudHosts.some(h => h.id === active.id) :
+          !this.hosts.some(h => routeKey(h) === routeKey(active)))
+        if (!active || removed) {
+          if (removed) peer.disconnect()
+          peer.switchHost(host)
+          peer.scheduleRoutes()
+        } else if (routesChanged) {
+          if (!this.cloudHosts.some(h => h.id === host.id)) peer.discovered = []
+          if (peer.status !== 'online') peer.scheduleRoutes()
+        }
+        next.push(peer)
+      }
+    }
+    for (const old of this.peers) {
+      if (!next.includes(old)) old.retire()
+    }
+    if (next.length !== this.peers.length || next.some((p, i) => p !== this.peers[i])) this.peers = next
+    this.updateBackground()
+  }
+
+  /** 勾选变更一次性提交。删除主连接时优先保留当前正在查看的电脑。 */
+  chooseHosts(ids: string[], multi: boolean): void {
+    const available = this.computers.filter(h => ids.includes(h.id))
+    const primary = available.find(h => h.id === this.current?.id) ??
+      available.find(h => h.id === this.target.current?.id) ?? available[0]
+    if (!primary) {
+      this.error = '请至少选择一台仍可用的主机'
+      return
+    }
+    this.multiMode = multi
+    this.selectedIds = multi ? ids : []
+    if (!ids.includes(this.focusId) || !multi) this.focusId = primary.id
+    this.saveMembers()
+    this.overlay = ''
+    if (primary.id !== this.current?.id) {
+      // 移除首台主机或退出融合模式时，继续查看仍被选中的详情。
+      const retained = this.member(primary.id)
+      const resume = retained?.chat === true
+      const thread = retained?.threadId ?? ''
+      const project = retained?.projectId ?? ''
+      this.switchHost(retained?.current ?? primary)
+      if (resume) this.open(thread, project)
+      this.scheduleRoutes()
+    } else this.reconcileMembers()
+  }
+
+  /** 只在已确认解绑时删除选择。云端查询超时不代表用户取消了勾选。 */
+  private pruneMembers(removed: string[]): void {
+    if (!this.multiMode || !removed.length) return
+    const remaining = this.selectedIds.filter(id => !removed.includes(id))
+    if (remaining.length === this.selectedIds.length) return
+    this.selectedIds = remaining
+    if (!remaining.includes(this.focusId)) {
+      if (this.overlay === 'model' || this.overlay === 'files' || this.overlay === 'defaults') this.overlay = ''
+      this.focusId = remaining[0] ?? ''
+    }
+    this.multiMode = remaining.length > 0
+    this.saveMembers()
+  }
+
+  /** 主授权被移除时优先恢复同环境的其他授权，其次使用还在选中范围的电脑。 */
+  private fallbackHost(id: string): Host | undefined {
+    const hosts = this.hosts.concat(this.cloudHosts)
+    return hosts.find(h => h.id === id) ?? hosts.find(h => h.id === this.focusId && this.selectedIds.includes(h.id)) ??
+      hosts.find(h => this.selectedIds.includes(h.id))
+  }
+
+  /** 线路刷新分别运行，某一台电脑不可用不阻塞其他主机。 */
+  async refreshMembers(): Promise<void> {
+    const clients = this.members
+    await Promise.all(clients.map(p => p.refreshRoutes(false)))
+    if (!this.disposed) this.routeTip = this.members.filter(p => p.status === 'online').length +
+      ' / ' + this.members.length + ' 台主机在线'
+  }
+
+  /** 复用唯一的系统长时任务，任意已选主机取得快照后即可启用。 */
+  private updateBackground(): void {
+    const root = this.ui
+    if (!root.disposed) root.backgroundSync?.setActive(root.keepAlive &&
+      root.members.some(peer => peer.shellLive && peer.status === 'online'))
+  }
+
   /** 列表只用于预览，发送、停止和审批都要等对应会话的实时首屏。 */
   @Computed
   get canInteract(): boolean {
@@ -174,7 +421,7 @@ export class Client {
   hostVersion(id: string): string {
     const key = cacheKey('version:' + id)
     const saved = key ? this.store.get('version_' + key) : ''
-    const live = this.current?.id === id && this.status === 'online'
+    const live = this.ui.member(id)?.status === 'online'
     if (!saved) return '版本未知 · 暂无连接记录'
     return (live ? '' : '缓存 · ') + saved
   }
@@ -277,8 +524,11 @@ export class Client {
     this.store.init(context)
     this.keepAlive = this.store.get('keepAlive') === '1'
     this.backgroundSync = new BackgroundSync(context, () => this.foreground, async (active: () => boolean) => {
-      if (!this.session || !this.shellLive || this.status !== 'online') return false
-      return this.session.checkBackgroundShell(active)
+      const checks = this.members.map(async (peer: Client): Promise<boolean> => {
+        if (!peer.session || !peer.shellLive || peer.status !== 'online') return false
+        try { return await peer.session.checkBackgroundShell(active) } catch { return false }
+      })
+      return (await Promise.all(checks)).some(ok => ok)
     }, (message: string) => {
       this.setKeepAlive(false)
       this.log(message)
@@ -309,15 +559,16 @@ export class Client {
       this.cloudError = '无法恢复账号授权，请重新登录'
     }
     if (this.disposed) return
+    this.restoreMembers()
     EntryRoute.route = () => this.handleRoute()
     this.network.start(() => {
-      if (this.foreground) this.scheduleRoutes()
+      if (this.foreground) this.members.forEach(peer => peer.scheduleRoutes())
       else this.checkOnResume = true
     })
     EntryRoute.resume = () => {
-      if (this.checkOnResume || (this.status === 'offline' && this.transport?.retryPending)) {
+      if (this.checkOnResume || this.members.some(p => p.status === 'offline' && p.transport?.retryPending)) {
         this.checkOnResume = false
-        this.scheduleRoutes()
+        this.members.forEach(peer => peer.scheduleRoutes())
       }
     }
     // 普通冷启动先恢复上次的环境。云端地址和凭据仍由中继按环境标识重新签发。
@@ -363,6 +614,7 @@ export class Client {
       removed.push(active)
     }
     this.cloudHosts = result
+    this.pruneMembers(this.selectedIds.filter(id => !ids.has(id) && !this.hosts.some(h => h.id === id)))
     for (const host of removed) {
       const scope = this.cacheScope(host)
       this.cache.forget(scope)
@@ -379,6 +631,12 @@ export class Client {
     this.routeDelays.clear()
     this.routeTip = ''
     if (!active.cloud) return
+    const fallback = this.multiMode ? this.fallbackHost(active.id) : undefined
+    if (fallback) {
+      this.switchHost(fallback)
+      this.scheduleRoutes()
+      return
+    }
     this.disconnect()
     this.store.put('current', '')
     this.store.put('currentRoute', '')
@@ -401,6 +659,7 @@ export class Client {
       const result = await this.relay.list()
       if (gen !== this.cloudGeneration || account !== this.accountName) return
       this.reconcileCloud(result)
+      this.reconcileMembers()
       // 主机列表较晚返回时仅补齐当前云主机信息，不重复连接，也不切回用户已经离开的主机。
       if (this.current?.cloud && !this.current.directKind) {
         const host = result.find(item => item.id === this.current?.id)
@@ -423,6 +682,7 @@ export class Client {
   async signOut(): Promise<void> {
     this.cancelRoutes()
     this.cloudGeneration++
+    this.pruneMembers(this.selectedIds.filter(id => !this.hosts.some(h => h.id === id)))
     this.cache.clearCloud()
     this.store.put('cloudTitleScope', '')
     this.store.put('cloudTitle', '')
@@ -431,12 +691,19 @@ export class Client {
     this.cloudHosts = []
     this.discovered = []
     this.accountName = ''
-    if (this.current?.cloud) {
-      this.disconnect()
-      this.store.put('viaCloud', '')
-      this.store.put('current', '')
-    }
     this.relay = new CloudRelay(() => this.account.jwt())
+    if (this.current?.cloud) {
+      const fallback = this.multiMode ? this.fallbackHost(this.current.id) : undefined
+      if (fallback) {
+        this.switchHost(fallback)
+        this.scheduleRoutes()
+      } else {
+        this.disconnect()
+        this.store.put('viaCloud', '')
+        this.store.put('current', '')
+      }
+    }
+    this.reconcileMembers()
     await this.account.logout()
   }
 
@@ -445,7 +712,7 @@ export class Client {
     if (this.disposed) return
     this.keepAlive = enabled
     this.store.put('keepAlive', enabled ? '1' : '')
-    this.backgroundSync?.setActive(enabled && this.shellLive && this.status === 'online')
+    this.updateBackground()
   }
 
   /** 回到前台只发布最终快照。通知、缓存和发送确认已经在订阅回调中处理。 */
@@ -469,14 +736,17 @@ export class Client {
   /** 进入后台后才需要运行锁，回到前台时释放。 */
   setForeground(visible: boolean): void {
     this.foreground = visible
+    for (const peer of this.peers) peer.setForeground(visible)
     if (visible) this.publishBackgroundUpdates()
     this.backgroundSync?.visibilityChanged()
-    if (visible && this.keepAlive && this.shellLive && this.status === 'online') this.backgroundSync?.setActive(true)
+    if (visible && !this.owner) this.updateBackground()
   }
 
   /** 只在页面退出时解除应用级回调。 */
   dispose(): void {
     this.disposed = true
+    for (const peer of this.peers) peer.retire()
+    this.peers = []
     this.clearBackgroundUpdates()
     this.backgroundSync?.setActive(false)
     this.network.stop()
@@ -507,7 +777,8 @@ export class Client {
       const host = available.find(h => h.id === ids[0])
       if (!host) return
       this.overlay = ''
-      if (host.id === this.current?.id && !!host.cloud === !!this.current?.cloud && this.status === 'online') this.open(ids[1])
+      const peer = this.member(host.id)
+      if (peer) peer.open(ids[1])
       else {
         this.switchHost(host)
         this.linkThread = ids[1]
@@ -569,8 +840,10 @@ export class Client {
     this.hosts = this.hosts.filter(row => routeKey(row) !== routeKey(host))
     if (!this.hosts.some(row => row.id === host.id)) this.cache.forget(this.cacheScope(host))
     this.store.put('hosts', JSON.stringify(this.hosts.map(item => item.assetId ?? item.id)))
+    if (!this.hosts.concat(this.cloudHosts).some(h => h.id === host.id)) this.pruneMembers([host.id])
+    this.reconcileMembers()
     if (!this.isCurrentRoute(host)) return
-    const next = this.hosts.concat(this.cloudHosts).find(row => row.id === host.id)
+    const next = this.fallbackHost(host.id)
     if (next) {
       this.switchHost(next)
       this.scheduleRoutes()
@@ -591,6 +864,7 @@ export class Client {
     this.session?.close()
     this.transport?.close()
     this.current = null
+    if (!this.owner) this.reconcileMembers()
     this.transport = null
     this.session = null
     this.status = 'offline'
@@ -639,6 +913,16 @@ export class Client {
   selectHost(host: Host): void {
     // 菜单打开期间可能发生解绑，不能用旧菜单里的对象重新连接。
     if (host.cloud && !this.routes.concat(this.cloudHosts).some(row => row.cloud && routeKey(row) === routeKey(host))) return
+    if (!host.cloud && !this.hosts.some(row => routeKey(row) === routeKey(host))) return
+    if (this.multiMode && this.current && this.current.id !== host.id) {
+      if (!this.member(host.id)) this.toggleMember(host.id)
+      const peer = this.member(host.id)
+      if (!peer || !this.focus(peer)) return
+      this.overlay = ''
+      if (!peer.isCurrentRoute(host)) peer.refreshRoutes(true, host)
+      else if (peer.status !== 'online') peer.switchHost(host)
+      return
+    }
     if (this.current?.id === host.id && !this.isCurrentRoute(host)) {
       this.refreshRoutes(true, host)
     } else if (this.isCurrentRoute(host) && this.status === 'online') {
@@ -739,6 +1023,23 @@ export class Client {
     this.cancelRoutes()
     const scope = this.cacheScope(host)
     const same = this.current?.id === host.id
+    if (!this.owner && !same && this.multiMode) {
+      // 首台电脑变化时回收对应的附加连接，避免同一个环境同时订阅两次。
+      const promoted = this.member(host.id)
+      if (promoted) {
+        promoted.retire()
+        this.peers = this.peers.filter(p => p !== promoted)
+      }
+      if (this.current && this.focusId !== host.id) {
+        if (this.target.chat) this.target.leave()
+        this.focusId = host.id
+        this.store.put('multiFocus', host.id)
+      }
+      if (!this.selectedIds.includes(host.id)) {
+        this.selectedIds = this.selectedIds.concat(host.id)
+        this.saveMembers()
+      }
+    }
     if (same) this.publishBackgroundUpdates()
     else this.clearBackgroundUpdates()
     const previousChoice = same && this.choiceEdit ? this.choiceKey(this.threadId) : ''
@@ -775,15 +1076,18 @@ export class Client {
       this.saveChoice(this.choiceEdit.base, this.choiceEdit.choice)
       this.store.put(previousChoice, '')
     }
-    this.store.put('current', host.id)
-    this.store.put('viaCloud', host.cloud ? '1' : '')
-    this.store.put('currentRoute', host.assetId ?? '')
-    if (host.cloud && host.url) this.rememberCloudTitle(host)
+    if (!this.owner) {
+      this.store.put('current', host.id)
+      this.store.put('viaCloud', host.cloud ? '1' : '')
+      this.store.put('currentRoute', host.assetId ?? '')
+      if (!same) this.reconcileMembers()
+    }
+    if (!this.owner && host.cloud && host.url) this.rememberCloudTitle(host)
     this.loading = true
     const onStatus = (status: string, reason: string, verifiedLabel?: string): void => {
       if (gen !== this.generation) return
       this.status = status
-      if (status === 'expired') this.backgroundSync?.setActive(false)
+      if (status === 'expired') this.updateBackground()
       this.reason = reason
       this.log(routeLabel(host) + ' · ' + (status === 'online' ? '主机已连接' : host.cloud ? '云端连接状态 ' + status : reason || status))
       if (status === 'online') {
@@ -795,7 +1099,7 @@ export class Client {
         if (this.current?.cloud && this.transport?.endpoint) {
           this.current = { id: host.id, cloud: true, directKind: host.directKind, label: verifiedLabel || this.current.label,
             url: this.transport.endpoint, token: '' }
-          this.rememberCloudTitle(this.current)
+          if (!this.owner) this.rememberCloudTitle(this.current)
           // 冷启动时真实地址来自握手，补测一次，避免已在线的云主机始终没有延迟。
           const key = routeKey(this.current)
           if ((this.routeDelays.get(key) ?? -1) < 0) {
@@ -816,7 +1120,9 @@ export class Client {
     this.transport = transport
     this.session = new Session(transport, (value: Shell) => {
       if (gen !== this.generation) return
-      this.notify.update(host.id, this.foreground && this.chat && this.tab === 0 ? this.threadId : '', value.threads, this.flags, host.cloud === true)
+      const root = this.ui
+      this.notify.update(host.id, this.foreground && this.chat && root.tab === 0 ? this.threadId : '',
+        value.threads, root.flags, host.cloud === true, root.peers.length && this.current ? root.hostLabel(this.current) : '')
       // 后台连续切换模型也要逐次比较，不能用退后台时的旧选择覆盖电脑端配置。
       const id = this.threadId
       const previous = (this.backgroundShell ?? this.shell).threads.find(item => item.id === id)
@@ -833,7 +1139,7 @@ export class Client {
         this.mergedUpdates++
       }
       this.shellLive = true
-      if (this.keepAlive && this.foreground && this.status === 'online') this.backgroundSync?.setActive(true)
+      if (root.keepAlive && this.foreground) this.updateBackground()
       this.readingListCache = false
       this.cache.saveShell(scope, value)
       this.loading = false
@@ -855,7 +1161,7 @@ export class Client {
     }, (reason: string) => {
       if (gen !== this.generation) return
       // 连接断开已有状态栏提示，取消在途读取时无需再弹出相同错误。
-      if (this.status === 'online') this.error = reason
+      if (this.status === 'online' && this.ui.target === this) this.ui.error = reason
       this.opening = false
       this.loading = false
     }, (endpoints: Object[]) => {
@@ -897,7 +1203,7 @@ export class Client {
       }
     } catch (e) {
       if (gen === this.generation) {
-        if (this.status === 'online') this.error = (e as Error).message
+        if (this.status === 'online' && this.ui.target === this) this.ui.error = (e as Error).message
         this.loading = false
         if (ticket === this.requested) this.opening = false
       }
@@ -1058,6 +1364,7 @@ export class Client {
 
   /** 保持同一份详情状态，切换断点时不触发第二次拉取。 */
   open(id: string, project: string = '', focusRequest: boolean = false): void {
+    if (!this.ui.focus(this)) return
     // 通知跳转和断线找回新会话可能早于 onPageShow，需要先取到最新的项目与模型。
     if (this.backgroundShell) {
       this.shell = this.backgroundShell
@@ -1066,15 +1373,15 @@ export class Client {
     this.focusRequest = focusRequest
     // 平板从同一会话的待办条定位时，保留正在填写的表单、草稿及原订阅。
     if (focusRequest && this.chat && id === this.threadId && this.detailLive) {
-      this.overlay = ''
+      this.ui.overlay = ''
       this.workspace = false
-      this.tab = 0
+      this.ui.tab = 0
       return
     }
     this.backgroundDetail = undefined
     const ticket = ++this.requested
-    this.tab = 0
-    this.overlay = ''
+    this.ui.tab = 0
+    this.ui.overlay = ''
     this.chat = true
     // 进入或切换会话时留出完整的聊天宽度，用户可按需打开工作区。
     this.workspace = false
@@ -1099,7 +1406,7 @@ export class Client {
     this.session?.open(this.status === 'online' ? id : '').catch((e: Error) => {
       if (ticket === this.requested) {
         this.opening = false
-        this.error = e.message
+        this.ui.error = e.message
       }
     })
   }
@@ -1186,8 +1493,8 @@ export class Client {
     const text = this.draft.trim()
     if (!text && this.attachments === '[]') return
     if (!this.shell.models.some(m => m.provider === this.selection.provider && m.model === this.selection.model)) {
-      this.error = '请选择可用的服务商实例和模型'
-      this.overlay = 'model'
+      this.ui.error = '请选择可用的服务商实例和模型'
+      this.ui.overlay = 'model'
       return
     }
     const gen = this.generation
@@ -1217,7 +1524,7 @@ export class Client {
         this.matchSent(key)
         if (!this.pending) return
       }
-      this.error = reason
+      this.ui.error = reason
     } finally {
       if (gen === this.generation) this.sendingKey = ''
     }
@@ -1231,7 +1538,7 @@ export class Client {
     try {
       await this.session.respond(this.threadId, id, decision, json)
     } catch (e) {
-      if (gen === this.generation) this.error = (e as Error).message
+      if (gen === this.generation && this.ui.target === this) this.ui.error = (e as Error).message
     } finally {
       if (gen === this.generation) this.responding = false
     }
