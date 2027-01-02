@@ -155,6 +155,21 @@ export class CloudAccount {
       '/attempt_' + step.phase + '_factor', { strategy: step.strategy, code: code.trim() }))
   }
 
+  /** 只标识当前这次登录。同一邮箱重新登录也不能给旧会话续期。 */
+  get sessionId(): string {
+    return this.state.session
+  }
+
+  /** 用普通会话接口实时证明登录仍有效，不复用中继模板令牌，也不保存证明。 */
+  async proveSession(session: string): Promise<string> {
+    if (!session || this.state.session !== session) throw new Error('登录已切换')
+    const body = await this.request('/sessions/' + encodeURIComponent(session) + '/tokens')
+    if (this.state.session !== session || typeof body?.jwt !== 'string' || !body.jwt.trim()) {
+      throw new Error('无法确认当前登录')
+    }
+    return body.jwt
+  }
+
   /** 多个并发中继请求只向 Clerk 申请一次短期 JWT。 */
   async jwt(): Promise<string> {
     if (!this.state.session) throw new Error('请先登录 T3 账号')

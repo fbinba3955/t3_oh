@@ -181,7 +181,7 @@ export class Client {
   session: Session | null = null
   store: Store = new Store()
   account: CloudAccount = new CloudAccount((value: string) => this.store.saveAccount(value))
-  private relay: CloudRelay = new CloudRelay(() => this.account.jwt())
+  private relay: CloudRelay = new CloudRelay(this.account)
   private cloudGeneration: number = 0
   notify: Notify = new Notify()
   // 设备级选择，和四种消息提醒独立。未授权时不主动弹出通知申请。
@@ -851,14 +851,29 @@ export class Client {
     this.syncing = true
     this.cloudError = ''
     try {
-      const result = await this.relay.list()
+      const relay = this.relay
+      let revision = relay.revision
+      let result = await relay.list()
+      if (gen !== this.cloudGeneration || account !== this.accountName) return
+      // 健康检查可能比连接慢。新授权或清单缺项时再单独取一次清单，避免误删快捷配对。
+      const known = this.cloudHosts.concat(this.hosts.filter(h => !!h.pairedAccount))
+      if (revision !== relay.revision || known.some(h => !result.some(row => row.id === h.id))) {
+        revision = relay.revision
+        const fresh = await relay.list(false)
+        if (revision !== relay.revision) return
+        result = fresh.map(row => result.find(h => h.id === row.id && h.url === row.url && h.label === row.label) ?? row)
+      }
       if (gen !== this.cloudGeneration || account !== this.accountName) return
       this.reconcileCloud(result)
       this.reconcileMembers()
+      for (const peer of this.members) {
+        const row = result.find(h => h.id === peer.current?.id)
+        if (row) peer.transport?.observeTunnel(row)
+      }
       // 主机列表较晚返回时仅补齐当前云主机信息，不重复连接，也不切回用户已经离开的主机。
       if (this.current?.cloud && !this.current.directKind) {
         const host = result.find(item => item.id === this.current?.id)
-        if (host && (!this.current.url || this.current.label !== host.label)) {
+        if (host && (!this.current.url || (this.current.url === host.url && this.current.label !== host.label))) {
           this.current = host
           this.rememberCloudTitle(host)
         }
@@ -892,7 +907,7 @@ export class Client {
     this.store.put('computerOwner', '')
     this.discovered = []
     this.accountName = ''
-    this.relay = new CloudRelay(() => this.account.jwt())
+    this.relay = new CloudRelay(this.account)
     if (this.current?.cloud || this.current?.pairedAccount) {
       const fallback = this.fallbackHost(this.current.id)
       if (fallback) {
@@ -1275,7 +1290,7 @@ export class Client {
 
   /** 网络变化、冷启动和断线共用选路。断线时先检查其他线路，原连接仍按原间隔重试。 */
   private scheduleRoutes(failed: boolean = false): void {
-    if (!this.current || (failed && this.routes.length < 2)) return
+    if (!this.current || this.transport?.recoveryBlocked || (failed && this.routes.length < 2)) return
     clearTimeout(this.routeTimer)
     this.routeTimer = setTimeout(() => {
       if (this.startingDirect || (failed && this.status === 'online')) return
@@ -1291,6 +1306,7 @@ export class Client {
   /** 并行测量，同类线路按耗时尝试。只在候选握手成功后交接，旧连接不会因刷新被提前关闭。 */
   async refreshRoutes(manual: boolean = true, selected?: Host, failed: boolean = false): Promise<void> {
     const current = this.current
+    if (!manual && this.transport?.recoveryBlocked) return
     if (!current || this.startingDirect || this.pairingDirect || (selected && !this.allowed(selected)) || (this.refreshingRoutes && !selected)) return
     this.cancelRoutes()
     const revision = this.routeRevision
@@ -1433,6 +1449,7 @@ export class Client {
       this.reason = reason
       this.log(routeLabel(host) + ' · ' + (status === 'online' ? '主机已连接' : host.cloud ? '云端连接状态 ' + status : reason || status))
       if (status === 'online') {
+        if (host.pairedAccount || host.cloud) this.relay.revision++
         const versionKey = cacheKey('version:' + host.id)
         const version = this.transport?.serverVersion
         if (versionKey) this.store.put('version_' + versionKey,
@@ -1453,7 +1470,8 @@ export class Client {
         this.refresh(gen)
       } else {
         if (status === 'offline' || status === 'expired') {
-          this.scheduleRoutes(true)
+          if (this.transport?.recoveryBlocked) this.cancelRoutes()
+          else this.scheduleRoutes(true)
         }
         this.loading = status === 'connecting'
         if (!this.loading) this.opening = false

@@ -3,6 +3,7 @@ import webSocket from '@ohos.net.webSocket'
 import url from '@ohos.url'
 import util from '@ohos.util'
 import { CloudRelay, proof, RelayError } from './CloudRelay'
+import { thumbprint } from './Dpop'
 
 /** 直连主机的 token 由配对获得，云主机列表的 token 始终为空。 */
 export interface Host {
@@ -21,8 +22,18 @@ export interface Host {
   online?: boolean
 }
 
+/** 多条候选线路共用撤销标记。隧道只取自 /connect 的 HTTPS 结果。 */
+interface CloudBinding {
+  session: string
+  device: string
+  tunnel: string
+  renewable: boolean
+  revoked: boolean
+}
+
 /** 仅在连接内部持有云端签发的会话及其到期时间，不写回主机列表。 */
 interface SessionHost extends Host {
+  binding?: CloudBinding
   supportsPairing?: boolean
   // 主机描述中的真实名称，仅在环境标识校验通过后提供给首页。
   verifiedLabel?: string
@@ -90,7 +101,7 @@ function httpError(status: number, path: string): ConnectionError {
   }
   if (status === 403) return new ConnectionError('当前设备没有此操作的权限', status, false)
   if (status === 404) return new ConnectionError('主机未提供此接口，请核对地址和版本', status, false)
-  return new ConnectionError('主机请求失败（HTTP ' + status + '）', status, status >= 500 || status === 429)
+  return new ConnectionError('主机请求失败（HTTP ' + status + '）', status, status >= 500 || status === 429 || status === 408)
 }
 
 /** v0.1.18 配对使用表单，其他读取使用 JSON；对照 HTTP 契约给编排请求附上协议版本。 */
@@ -150,7 +161,8 @@ async function request(base: string, path: string, token = '', post = false, for
 }
 
 /** 直连和 T3 Connect 都声明当前设备为鸿蒙移动端。云端配对还需证明密钥的持有权。 */
-async function exchangeHost(base: string, code: string, cloud = false, renew = false): Promise<any> {
+async function exchangeHost(base: string, code: string, cloud = false, renew = false,
+  accountSession?: string, accountToken?: string): Promise<any> {
   const form = new url.URLParams({
     grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
     subject_token: code,
@@ -160,6 +172,11 @@ async function exchangeHost(base: string, code: string, cloud = false, renew = f
     client_device_type: 'mobile',
     client_os: 'HarmonyOS'
   })
+  if (accountSession) form.append('account_session', accountSession)
+  if (accountToken) {
+    if (!renew || !cloud || !base.startsWith('https://')) throw new ConnectionError('续期地址无效', 0, false)
+    form.append('account_token', accountToken)
+  }
   return request(base, '/oauth/token', '', true, form.toString(), cloud)
 }
 
@@ -187,7 +204,8 @@ function supportsDirect(info: any): boolean {
 
 /** 仅接受本机密钥绑定的有效授权。 */
 function directGrant(host: Host, access: any): Host {
-  if (!access?.access_token || access.token_type !== 'DPoP' || !(access.expires_in > 0)) {
+  if (typeof access?.access_token !== 'string' || !access.access_token || access.token_type !== 'DPoP' ||
+    !Number.isFinite(access.expires_in) || !(access.expires_in > 0)) {
     throw new ConnectionError('电脑未返回可续期的设备授权', 401, false)
   }
   return { ...host, token: access.access_token, expiresAt: Date.now() + access.expires_in * 1000 }
@@ -220,6 +238,11 @@ export class Transport {
   private host?: SessionHost
   private relay: CloudRelay | null = null
   private renewal?: number
+  // 即使网络请求仍在等待，也不能让旧连接越过授权期限。
+  private expiry?: number
+  // 只标记下次需要重新取址，正在收发消息的连接不受清单轮换影响。
+  private refreshTunnel = false
+  private blocked = false
   // 预连接和活跃连接均将续期结果交回原线路的安全存储。
   onRenew?: (host: Host) => Promise<void>
   private socket?: webSocket.WebSocket
@@ -257,7 +280,28 @@ export class Transport {
 
   /** 预连接可能在交接前关闭，只有握手仍有效时才允许接管。 */
   get connected(): boolean {
-    return this.ready
+    return this.ready && !!this.host && this.usable(this.host)
+  }
+
+  /** 明确拒绝后禁止自动切路，手动重连仍可重新申请授权。 */
+  get recoveryBlocked(): boolean {
+    return this.blocked
+  }
+
+  /** 清单只提示地址可能变化，不能把清单中的新地址直接作为授权目标。 */
+  observeTunnel(row: Host): void {
+    const host = this.host
+    if (host?.cloud && !host.directKind && host.id === row.id && row.url && host.url !== row.url) {
+      this.refreshTunnel = true
+    }
+  }
+
+  /** 仅使用当前登录、当前设备仍有效的内存授权。独立配对另走主机的续期窗口。 */
+  private usable(host: SessionHost): boolean {
+    if (!signed(host)) return true
+    if (!host.token || !(Number(host.expiresAt) > Date.now())) return false
+    const binding = host.binding
+    return !host.cloud || (!!binding && !binding.revoked && !!this.relay?.matches(binding.session))
   }
 
   /** 交接真实连接，不重放握手或写操作。 */
@@ -294,7 +338,7 @@ export class Transport {
 
   /** 云端与已配对的直连都能用同一设备密钥申请新地址的绑定码。 */
   get canPairDirectly(): boolean {
-    return this.ready && !!this.host && signed(this.host) && !!this.host.supportsPairing
+    return this.connected && !!this.host && signed(this.host) && !!this.host.supportsPairing
   }
 
   /** 在主机公布的地址兑换一次性配对码，兑换前检查设备绑定能力和环境标识。 */
@@ -341,56 +385,99 @@ export class Transport {
     this.host = host.cloud ? { ...host, token: '', expiresAt: undefined } : host
     const live = source?.host
     if (host.cloud && host.url && this.relay && source?.relay === this.relay && live?.cloud &&
-        live.id === host.id && (live.expiresAt ?? 0) > Date.now() + 60000) {
-      this.host = { ...host, token: live.token, expiresAt: live.expiresAt }
+        live.id === host.id && !source.blocked && this.usable(live) && live.binding &&
+        (host.directKind || host.url === live.binding.tunnel)) {
+      this.host = { ...host, token: live.token, expiresAt: live.expiresAt, binding: live.binding }
     }
-    await this.open(this.host)
+    try {
+      await this.open(this.host)
+    } catch (error) {
+      // 候选线路收到同一授权的明确拒绝时，原线路也必须停止使用它。已换发的授权不受影响。
+      if (live?.binding?.revoked && source?.host?.binding === live.binding && !source.blocked) {
+        source.disconnect(new ConnectionError('主机已拒绝当前设备授权，请重新连接', 401, false))
+      }
+      throw error
+    }
   }
 
   /** 中继只提供一次性凭据。复核主机身份后，才能直接向该主机申请设备绑定会话。 */
-  private async authorizeCloud(host: Host, gen: number): Promise<SessionHost> {
-    if (!this.relay) throw new ConnectionError('请先登录 T3 Connect', 401, false)
-    const bootstrap = await this.relay.bootstrap(host.id)
+  private async authorizeCloud(host: SessionHost, gen: number): Promise<SessionHost> {
+    const relay = this.relay
+    if (!relay) throw new ConnectionError('请先登录 T3 Connect', 401, false)
+    const bootstrap = await relay.bootstrap(host.id).catch(error => {
+      // 只有中继未能应答才允许代续期。主机拒绝、账号错误和隧道故障均不走此分支。
+      if (error instanceof RelayError && error.outage && host.binding?.renewable && this.usable(host) &&
+        gen === this.generation) return undefined
+      throw error
+    })
+    if (!bootstrap) return this.renewAtTunnel(host, gen, relay)
     if (gen !== this.generation) throw new ConnectionError('连接已切换')
     const base = host.directKind ? host.url : bootstrap.base
     const info = await describe(base, host.id)
     if (gen !== this.generation) throw new ConnectionError('连接已切换')
+    const renewable = info.capabilities?.connectSessionRenewal === true
+    if (!relay.matches(bootstrap.session)) throw new ConnectionError('账号登录已变化', 401, false)
     let access: any
     try {
-      access = await exchangeHost(base, bootstrap.credential, true)
+      access = await exchangeHost(base, bootstrap.credential, true, false, renewable ? bootstrap.session : undefined)
     } catch (error) {
       if (error instanceof ConnectionError && error.status === 403 && error.retryable) {
         throw new ConnectionError(error.message + '，核对码 ' + bootstrap.verificationCode, 403, true)
       }
       throw error
     }
-    if (!access?.access_token || access.token_type !== 'DPoP' || !(access.expires_in > 0)) {
-      throw new ConnectionError('主机未返回绑定当前设备的授权', 0, false)
-    }
-    return { ...host, url: base, token: access.access_token, expiresAt: Date.now() + access.expires_in * 1000,
+    if (!relay.matches(bootstrap.session)) throw new ConnectionError('账号登录已变化', 401, false)
+    return { ...directGrant(host, access), url: base,
+      binding: { session: bootstrap.session, device: bootstrap.device, tunnel: bootstrap.base, renewable, revoked: false },
       serverVersion: info.serverVersion, supportsPairing: supportsDirect(info), verifiedLabel: typeof info.label === 'string' ? info.label.trim() : undefined }
+  }
+
+  /** 只向原 HTTPS 隧道出示普通账号证明。即使当前走局域网，续期也不向局域网发送证明。 */
+  private async renewAtTunnel(host: SessionHost, gen: number, relay: CloudRelay): Promise<SessionHost> {
+    const binding = host.binding
+    if (!binding?.renewable || !binding.tunnel.startsWith('https://') || binding.device !== await thumbprint()) {
+      throw new ConnectionError('设备绑定已变化，请重新连接', 401, false)
+    }
+    const info = await describe(binding.tunnel, host.id, 5000)
+    if (info.capabilities?.connectSessionRenewal !== true) throw new ConnectionError('请等待 T3 Connect 恢复')
+    // 网络请求之间重新检查，退出登录、取消探测或其他线路收到拒绝时立即作废。
+    const check = (): void => {
+      if (gen !== this.generation || !this.usable(host)) throw new ConnectionError('原授权已失效', 401, false)
+    }
+    check()
+    const proofToken = await relay.proveSession(binding.session)
+    check()
+    const access = await exchangeHost(binding.tunnel, host.token, true, true, undefined, proofToken)
+    check()
+    return { ...host, ...directGrant(host, access) }
   }
 
   /** 到期前分别向电脑或中继续期，网络暂时不可用时保留仍有效的连接。 */
   private scheduleRenewal(host: SessionHost, gen: number, retry = false): void {
     if (!signed(host) || !host.expiresAt) return
     const remaining = host.expiresAt - Date.now()
-    const delay = retry ? 10000 : Math.max(5000, remaining - 60000)
+    clearTimeout(this.expiry)
+    this.expiry = setTimeout(() => {
+      if (gen === this.generation && this.host === host) this.disconnect(new ConnectionError('授权到期，正在重新验证'))
+    }, Math.max(0, remaining))
+    const delay = retry ? 10000 : Math.max(1000, remaining - 60000)
+    if (remaining <= delay) return
     this.renewal = setTimeout(async () => {
-      if (gen !== this.generation) return
+      if (gen !== this.generation || !this.usable(host)) return
       try {
         const updated = host.pairedAccount ? await this.renewDirect(host, gen) : await this.authorizeCloud(host, gen)
         if (gen !== this.generation) return
+        this.host = updated
+        this.refreshTunnel = false
         if (updated.url !== host.url) {
           this.disconnect(new ConnectionError('主机隧道地址已更新，正在重新连接'))
           return
         }
-        this.host = updated
         this.scheduleRenewal(updated, gen)
       } catch (error) {
         if (gen !== this.generation) return
         const failure = connectionFailure(error)
-        if (failure.retryable && host.expiresAt && Date.now() + 10000 < host.expiresAt) {
+        if (failure.retryable && failure.status !== 403 && this.usable(host)) {
           this.scheduleRenewal(host, gen, true)
         } else this.disconnect(failure)
       }
@@ -400,7 +487,7 @@ export class Transport {
   /** 短暂掉线时优先复用本次登录有效的云端授权，仍需校验主机并申请新的连接票据。 */
   private async open(target: SessionHost): Promise<void> {
     const gen = ++this.generation
-    const reuse = target.cloud && (target.expiresAt ?? 0) > Date.now() + 60000
+    const reuse = target.cloud && !this.refreshTunnel && this.usable(target)
     this.onStatus('connecting', this.retryCount ? '正在重新连接' : '正在连接')
     try {
       let host: SessionHost
@@ -409,18 +496,23 @@ export class Transport {
         const info = await describe(target.url, target.id)
         host = { ...target, serverVersion: info.serverVersion, supportsPairing: supportsDirect(info) }
         if (gen !== this.generation) return
-        if (target.pairedAccount && (target.expiresAt ?? 0) <= Date.now() + 60000) {
+        if (reuse && host.binding?.device !== await thumbprint()) throw new ConnectionError('设备绑定已变化', 401, false)
+        if (target.pairedAccount && !this.usable(target)) {
           host = await this.renewDirect(host, gen)
         }
       }
       if (gen !== this.generation) return
+      this.refreshTunnel = false
+      this.blocked = false
       this.host = host
+      if (!this.usable(host)) throw new ConnectionError('授权到期，正在重新验证')
       const session = await request(host.url, '/api/auth/session', host.token, false, undefined, signed(host))
       if (gen !== this.generation) return
       if (!session?.authenticated) {
         if (host.cloud) throw new ConnectionError('主机未确认当前云端授权', 401, false)
         throw httpError(401, '/api/auth/session')
       }
+      if (!this.usable(host)) throw new ConnectionError('授权到期，正在重新验证')
       const ticket = await issueTicket(host)
       if (gen !== this.generation) return
       let endpoint = host.url.replace(/^http/, 'ws') + '/ws?orchestrationProtocol=2&ackWindow=1&frameParts=1&wsTicket=' + encodeURIComponent(ticket)
@@ -439,11 +531,13 @@ export class Transport {
         this.disconnect(expired)
         throw expired
       }
-      if (reuse && (failure.status === 401 || failure.status === 404 || failure.retryable)) {
-        // 隧道地址或会话发生变化时只从官方中继获取新地址与授权。
-        this.host = { ...target, token: '', expiresAt: undefined }
-        this.disconnect(new ConnectionError('正在重新获取 T3 Connect 连接'))
-        return
+      if (target.cloud && !target.directKind && (failure.retryable || (reuse && failure.status === 404))) {
+        // 旧隧道失联时下一轮重新取址。保留未过期的授权供同环境已发现的直连校验。
+        this.refreshTunnel = true
+        if (failure.status === 404) {
+          this.disconnect(new ConnectionError('正在刷新主机隧道地址', 404))
+          return
+        }
       }
       this.disconnect(failure)
       throw failure
@@ -474,6 +568,7 @@ export class Transport {
       socket.on('open', error => {
         if (gen !== this.generation || opened) return
         if (error) return fail('连接握手失败')
+        if (!this.host || !this.usable(this.host)) return fail('当前授权已失效')
         clearTimeout(timeout)
         this.cancelOpening = undefined
         opened = true
@@ -530,6 +625,11 @@ export class Transport {
   /** 释放当前会话并采用有上限的指数退避，授权失效时停止重试。 */
   private disconnect(error: ConnectionError): void {
     const host = this.host
+    this.blocked = !error.retryable || error.status === 403 || error.status === 429 || error.status === 404
+    if (host?.binding && (!error.retryable || error.status === 403)) {
+      if (error.status === 401 || error.status === 403) host.binding.revoked = true
+      this.host = { ...host, token: '', expiresAt: undefined, binding: undefined }
+    }
     this.release(error.message)
     const gen = this.generation
     const notice = host && error.retryable ? error.message + '，将自动重连' : error.message
@@ -539,7 +639,7 @@ export class Transport {
     this.retryTimer = setTimeout(() => {
       if (gen !== this.generation) return
       this.retryTimer = undefined
-      this.open(host).catch(() => {})
+      if (this.host) this.open(this.host).catch(() => {})
     }, delay)
   }
 
@@ -556,6 +656,8 @@ export class Transport {
   /** 关闭主机时取消重试、清理待请求和定时器。 */
   close(): void {
     this.host = undefined
+    this.refreshTunnel = false
+    this.blocked = false
     this.retryCount = 0
     this.release('连接已关闭')
   }
@@ -567,6 +669,7 @@ export class Transport {
     clearTimeout(this.retryTimer)
     this.retryTimer = undefined
     clearTimeout(this.renewal)
+    clearTimeout(this.expiry)
     clearInterval(this.heartbeat)
     this.cancelOpening?.()
     this.cancelOpening = undefined
@@ -583,7 +686,7 @@ export class Transport {
   /** 只有首次列表快照是建立订阅的前提，普通分页和详情失败不影响整条连接。 */
   async get(path: string, initialShell = false): Promise<any> {
     const host = this.host
-    if (!host || !this.ready) throw new Error('主机尚未连接')
+    if (!host || !this.connected) throw new Error('主机尚未连接')
     const gen = this.generation
     try {
       const data = await request(host.url, path, host.token, false, undefined, signed(host))
@@ -596,7 +699,7 @@ export class Transport {
           const retryable = error.status === 408 || (error.retryable && error.status !== 501 && error.status !== 505)
           this.disconnect(new ConnectionError(error.message, error.status, retryable))
         } else if (error.status === 401) {
-          this.disconnect(host.cloud ? new ConnectionError('正在重新验证 T3 Connect 授权') : error)
+          this.disconnect(error)
         }
       }
       throw error
@@ -605,7 +708,7 @@ export class Transport {
 
   /** 签名资源和上传路径由主机签发，仅允许在该主机的资源服务下使用。 */
   assetUrl(relativeUrl: string): string {
-    if (!this.ready || !this.host) throw new Error('主机尚未连接')
+    if (!this.connected || !this.host) throw new Error('主机尚未连接')
     if (!/^\/api\/(assets|attachments\/upload)\//.test(relativeUrl)) throw new Error('附件地址无效')
     return this.host.url + relativeUrl
   }
@@ -614,7 +717,7 @@ export class Transport {
   async mediaSocket(path: string): Promise<string> {
     const host = this.host
     const gen = this.generation
-    if (!host || !this.ready) throw new Error('主机尚未连接')
+    if (!host || !this.connected) throw new Error('主机尚未连接')
     if (!path.startsWith('/api/')) throw new Error('预览路径无效')
     const ticket = await issueTicket(host, 'media')
     if (gen !== this.generation) throw new Error('连接已切换')
@@ -640,7 +743,7 @@ export class Transport {
   /** 以唯一请求标识分发 Effect RPC，流式订阅没有固定总时长。 */
   private dispatch(method: string, payload: any, call: PendingCall): string {
     const id = String(this.nextId++)
-    if (!this.ready) {
+    if (!this.connected) {
       call.fail('主机尚未连接')
       return id
     }
